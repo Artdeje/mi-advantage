@@ -41,7 +41,7 @@ async function main() {
   const conn = await mysql.createConnection({
     host: cfg.host, port: cfg.port, user: cfg.user,
     password: cfg.password, database: cfg.database, charset: "utf8mb4", timezone: "Z",
-    ...(cfg.ssl ? { ssl: { rejectUnauthorized: false } } : {}),
+    ...(cfg.ssl ? { ssl: { rejectUnauthorized: true } } : {}),
   });
   await conn.query("SET time_zone = '+00:00'");
   await conn.query("SET FOREIGN_KEY_CHECKS = 0");

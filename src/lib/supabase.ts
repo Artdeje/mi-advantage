@@ -797,7 +797,7 @@ export class SupabaseDatabaseService {
     return { shop: newShop, error: null };
   }
 
-  // Shop self-registration: starts pending, requires email verification + admin approval
+  // Shop self-registration: dedicated server endpoint (forces pending status, hashes password, emails OTP)
   async signUpShop(
     name: string,
     email: string,
@@ -808,66 +808,22 @@ export class SupabaseDatabaseService {
     discountScope?: string,
     description?: string,
   ): Promise<{ success: boolean; emailSent: boolean; error: string | null }> {
-    const cleanEmail = email.toLowerCase().trim();
-
-    const { data: existing, error: lookupError } = await getSupabase()
-      .from("shops")
-      .select("id,email")
-      .ilike("email", cleanEmail)
-      .maybeSingle();
-    if (lookupError) {
-      return { success: false, emailSent: false, error: "Database error: " + lookupError.message };
+    try {
+      const res = await getSupabase().registerShop({
+        shop_name: name,
+        email: email.toLowerCase().trim(),
+        password: pass,
+        contract: contract || undefined,
+        rdb_certificate: rdbCertificate || undefined,
+        business_type: normalizeBusinessType(businessType),
+        discount_scope: normalizeDiscountScope(discountScope),
+        description: description?.trim() || undefined,
+      });
+      if (!res.ok) return { success: false, emailSent: false, error: res.error };
+      return { success: true, emailSent: res.emailSent, error: null };
+    } catch (e: any) {
+      return { success: false, emailSent: false, error: e?.message || "Shop registration failed." };
     }
-    if (existing) {
-      return {
-        success: false,
-        emailSent: false,
-        error: "A shop with this email is already registered. Sign in or use password recovery.",
-      };
-    }
-
-    const newShop: Shop = {
-      id: "shop-" + Date.now(),
-      shop_name: name,
-      discount_percent: 10,
-      email: cleanEmail,
-      password: pass,
-      qr_code: await this.generateUniqueShopQRCode(),
-      description: description?.trim() || undefined,
-      status: "pending",
-      contract: contract || undefined,
-      rdb_certificate: rdbCertificate || undefined,
-      email_verified: false,
-      created_at: new Date().toISOString(),
-    };
-    if (await areShopV7ColumnsReady()) {
-      newShop.business_type = normalizeBusinessType(businessType);
-      newShop.discount_scope = normalizeDiscountScope(discountScope);
-    }
-
-    const { error: insertError } = await getSupabase()
-      .from("shops")
-      .insert([newShop]);
-    if (insertError) {
-      if (insertError.message.includes("column")) {
-        return {
-          success: false,
-          emailSent: false,
-          error: "Database migration required. Run supabase-migration.sql in your Supabase SQL Editor, then npm run db:init.",
-        };
-      }
-      return { success: false, emailSent: false, error: insertError.message };
-    }
-
-    const emailSent = await this.sendVerificationCode(cleanEmail, "shop");
-
-    await this.addLog(
-      "Shop Application Submitted",
-      "Shop",
-      cleanEmail,
-      `New shop application: ${name}. Status: pending approval. Verification email ${emailSent ? "sent" : "failed"}.`,
-    );
-    return { success: true, emailSent, error: null };
   }
 
   async approveShop(
@@ -926,43 +882,15 @@ export class SupabaseDatabaseService {
     return { success: true, error: null };
   }
 
-  // --- Email verification codes (stored in DB, sent via Gmail SMTP) ---
+  // --- Email verification codes (generated and emailed strictly server-side) ---
 
   async sendVerificationCode(
     email: string,
     userType: "admin" | "shop",
-    purpose: "signup" | "password_reset" = "signup",
+    _purpose: "signup" | "password_reset" = "signup",
   ): Promise<boolean> {
-    const cleanEmail = email.toLowerCase().trim();
-    const code = "MA-" + Math.floor(100000 + Math.random() * 900000);
-    const record: Partial<VerificationCode> = {
-      id: "vcode-" + Date.now() + "-" + Math.floor(Math.random() * 1000),
-      email: cleanEmail,
-      code,
-      purpose,
-      user_type: userType,
-      expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
-      used: false,
-    };
-
-    const { error } = await getSupabase()
-      .from("verification_codes")
-      .insert([record]);
-    if (error) {
-      console.error("Could not store verification code:", error.message);
-      return false;
-    }
-
-    const subject =
-      purpose === "signup"
-        ? "Verify your Mi Advantage account"
-        : "Mi Advantage password reset code";
-    const purposeText =
-      purpose === "signup"
-        ? "Use this code to verify your email address and activate your account:"
-        : "Use this code to reset your account password:";
-    const result = await sendEmail(cleanEmail, subject, codeEmailTemplate(code, purposeText));
-    return result.success;
+    const res = await getSupabase().resendVerification(email.toLowerCase().trim(), userType);
+    return res.ok;
   }
 
   async verifyEmailCode(
@@ -1057,10 +985,10 @@ export class SupabaseDatabaseService {
           ? "renew"
           : "active";
     if (c.card_status === desired) return c;
-    // Only persist the flip when a signed-in operator is driving the scan.
-    // An external QR scanner is unauthenticated, so writing would 401; the
+    // Only persist the flip when a signed-in admin/manager is driving the scan.
+    // External scanners and shops do not have write access to customers; the
     // in-memory status below is still correct for the validation result.
-    if (!this.currentUser) return { ...c, card_status: desired };
+    if (!this.currentUser || this.currentUser.role !== "admin") return { ...c, card_status: desired };
     try {
       const { error } = await getSupabase()
         .from("customers")
@@ -1264,20 +1192,36 @@ export class SupabaseDatabaseService {
     }
   }
 
-  // Public subscription activation (mobile-money confirmation).
-  // Flips the card to paid/active with a 1-year physical-card validity.
+  // Public subscription payment submission (recorded as pending admin/manager confirmation).
   async activateCustomerSubscription(input: {
     customerId: string;
     provider: string;
     senderPhone: string;
     txCode: string;
-  }): Promise<{ customer: Customer | null; error: string | null }> {
+  }): Promise<{
+    customer: Customer | null;
+    pendingVerification?: boolean;
+    message?: string | null;
+    error: string | null;
+  }> {
     try {
-      const { data, error } = await getSupabase().activateSubscription(input);
+      const { data, pendingVerification, message, error } = await getSupabase().activateSubscription(input);
       if (error) return { customer: null, error: error.message };
-      return { customer: data as Customer, error: null };
+      return { customer: data as Customer, pendingVerification, message, error: null };
     } catch (e: any) {
-      return { customer: null, error: e?.message || "Activation failed" };
+      return { customer: null, error: e?.message || "Payment submission failed" };
+    }
+  }
+
+  // Server-side card PIN verification (never compares PINs in the browser).
+  async verifyCardPin(
+    qrCode: string,
+    pin: string,
+  ): Promise<{ valid: boolean; pinToken: string | null; error: string | null }> {
+    try {
+      return await getSupabase().verifyCardPin(qrCode, pin);
+    } catch (e: any) {
+      return { valid: false, pinToken: null, error: e?.message || "PIN verification failed." };
     }
   }
 
@@ -1371,10 +1315,10 @@ export class SupabaseDatabaseService {
   }
 
   async getCustomerByQRCode(qrCode: string): Promise<Customer | null> {
-    const clean = extractScanCode(qrCode);
+    const clean = extractScanCode(qrCode).trim().toUpperCase();
     if (!clean) return null;
     try {
-      // Exact match first — prevents partial scans from resolving to the wrong card.
+      // Exact qr_code match only (server blocks unauthenticated wildcard dumps).
       const { data: exact, error: exactError } = await getSupabase()
         .from("customers")
         .select("*")
@@ -1382,39 +1326,18 @@ export class SupabaseDatabaseService {
         .maybeSingle();
       if (!exactError && exact) {
         const customer = await this.reconcileCustomerStatus(exact as Customer);
-        // Audit logging must not delay the scan — it is informational.
-        void this.addLog(
-          "QR Code Scanned",
-          "System",
-          "scanner",
-          `Scan completed successfully for ${customer.name}.`,
-        );
-        return customer;
-      }
-      // Fallback: substring match only when it resolves to exactly one card.
-      // The server adds the SQL wildcards, so pass the bare code here.
-      const { data, error } = await getSupabase()
-        .from("customers")
-        .select("*")
-        .ilike("qr_code", clean)
-        .limit(50);
-      if (!error && data) {
-        const match = (data as Customer[]).find(
-          (c) => (c.qr_code || "").toLowerCase() === clean.toLowerCase(),
-        );
-        if (match) {
-          const customer = await this.reconcileCustomerStatus(match);
+        if (this.currentUser) {
           void this.addLog(
             "QR Code Scanned",
-            "System",
-            "scanner",
+            this.currentUser.role === "admin" ? "Admin" : "Shop",
+            this.currentUser.email,
             `Scan completed successfully for ${customer.name}.`,
           );
-          return customer;
         }
+        return customer;
       }
     } catch (e) {
-      console.warn("Supabase customer scan fetch failed:", e);
+      console.warn("Customer scan fetch failed:", e);
     }
     return null;
   }
@@ -1460,9 +1383,23 @@ export class SupabaseDatabaseService {
     customerName: string,
     amountBefore: number,
     customerId?: string,
+    guestAuth?: { qrCode?: string; pin?: string; pinToken?: string },
   ): Promise<{ sale: Sale | null; error: string | null }> {
-    // Stamp the sale at the moment the operator confirms it — lookups must not
-    // shift the recorded timestamp.
+    // Unauthenticated guest checkout uses the server-validated /api/db/auth/guest-sale
+    // endpoint, which verifies the card, PIN, and computes discounts server-side.
+    if (!getSupabase().getToken()) {
+      const res = await getSupabase().createGuestSale({
+        shop_id: shopId,
+        customer_id: customerId,
+        qr_code: guestAuth?.qrCode,
+        amount_before_discount: amountBefore,
+        pin: guestAuth?.pin,
+        pin_token: guestAuth?.pinToken,
+      });
+      if (res.error || !res.sale) return { sale: null, error: res.error || "Checkout failed." };
+      return { sale: res.sale as Sale, error: null };
+    }
+
     const createdAt = new Date().toISOString();
 
     const shop = await this.getShopById(shopId);
@@ -1500,7 +1437,6 @@ export class SupabaseDatabaseService {
       return { sale: null, error: e?.message || "Insert failed" };
     }
 
-    // Audit logging must not block the terminal's confirmation flow.
     void this.addLog(
       "Transaction Recorded",
       "Shop",
@@ -1638,44 +1574,21 @@ export class SupabaseDatabaseService {
     }
   }
 
-  async resetAdminPassword(
-    email: string,
+  async changePassword(
     currentPass: string,
     newPass: string,
   ): Promise<{ success: boolean; error: string | null }> {
-    const cleanEmail = email.toLowerCase().trim();
-    const { data: admin, error: queryError } = await getSupabase()
-      .from("admins")
-      .select("*")
-      .ilike("email", cleanEmail)
-      .maybeSingle();
-
-    if (queryError) {
-      return {
-        success: false,
-        error: "Unable to access administrator accounts in Supabase. Verify the database and RLS policies.",
-      };
-    }
-
-    if (!admin) {
-      return { success: false, error: "Administrator email not found." };
-    }
-
-    if (admin.password !== currentPass) {
-      return { success: false, error: "Incorrect current password." };
-    }
-
-    const updateResult = await this.updateAdmin(admin.id, { password: newPass });
-    if (updateResult.error) {
-      return { success: false, error: updateResult.error };
-    }
-    await this.addLog(
-      "Admin Password Reset",
-      "Admin",
-      admin.email,
-      `Successfully updated profile password for admin: ${admin.name}.`,
-    );
+    const res = await getSupabase().changePassword(currentPass, newPass);
+    if (!res.ok) return { success: false, error: res.error };
     return { success: true, error: null };
+  }
+
+  async resetAdminPassword(
+    _email: string,
+    currentPass: string,
+    newPass: string,
+  ): Promise<{ success: boolean; error: string | null }> {
+    return this.changePassword(currentPass, newPass);
   }
 
   async requestPasswordReset(

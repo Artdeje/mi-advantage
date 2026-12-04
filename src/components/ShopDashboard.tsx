@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { db, getCustomerCardBlockReason, getCardScanOutcome, buildShopUrl } from '../lib/supabase';
+import { escapeHtml } from '../lib/escapeHtml';
 import { getSupabase } from '../lib/supabaseClient';
 import { readImageAsDataUrl } from '../lib/imageUtil';
 import { Shop, Sale, Customer, Product, Customization } from '../types';
@@ -179,8 +180,8 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
     const rowsHTML = reportSales.map((sale, index) => `
       <tr style="border-bottom: 1px solid #e2e8f0;">
         <td style="padding: 10px; font-size: 11px;">${index + 1}</td>
-        <td style="padding: 10px; font-size: 11px; font-weight: bold;">${sale.customer_name.toUpperCase()}</td>
-        <td style="padding: 10px; font-size: 11px;">${new Date(sale.created_at).toLocaleDateString()} at ${new Date(sale.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td>
+        <td style="padding: 10px; font-size: 11px; font-weight: bold;">${escapeHtml(sale.customer_name.toUpperCase())}</td>
+        <td style="padding: 10px; font-size: 11px;">${escapeHtml(new Date(sale.created_at).toLocaleDateString())} at ${escapeHtml(new Date(sale.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</td>
         <td style="padding: 10px; font-size: 11px; text-align: right;">${sale.amount_before_discount.toLocaleString()} RWF</td>
         <td style="padding: 10px; font-size: 11px; text-align: right; color: #059669; font-weight: bold;">-${sale.discount_applied.toLocaleString()} RWF</td>
         <td style="padding: 10px; font-size: 11px; text-align: right; font-weight: bold;">${sale.final_amount.toLocaleString()} RWF</td>
@@ -190,7 +191,7 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
     reportWindow.document.write(`
       <html>
         <head>
-          <title>${shopDetails?.shop_name || 'Shop'} - Sales Report</title>
+          <title>${escapeHtml(shopDetails?.shop_name || 'Shop')} - Sales Report</title>
           <style>
             body { font-family: 'Inter', sans-serif; color: #1e293b; padding: 40px; margin: 0; background-color: #fff; }
             .header-container { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #059669; padding-bottom: 20px; margin-bottom: 30px; }
@@ -214,14 +215,14 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
         <body>
           <div class="header-container">
             <div>
-              <h1 class="store-name">${shopDetails?.shop_name || 'Verified Partner Shop'}</h1>
-              <p class="meta-text">Email ID: ${shopUser.email}</p>
-              <p class="meta-text">Verified Partner Code: ${shopUser.id.slice(0, 8).toUpperCase()}</p>
+              <h1 class="store-name">${escapeHtml(shopDetails?.shop_name || 'Verified Partner Shop')}</h1>
+              <p class="meta-text">Email ID: ${escapeHtml(shopUser.email)}</p>
+              <p class="meta-text">Verified Partner Code: ${escapeHtml(shopUser.id.slice(0, 8).toUpperCase())}</p>
             </div>
             <div style="text-align: right;">
               <h2 class="report-title">Sales Audit Report</h2>
-              <p class="meta-text">Generated on: ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}</p>
-              <p class="meta-text">Active Filter: Date: ${dateFilter.toUpperCase()} | Sort: ${sortBy.toUpperCase()}</p>
+              <p class="meta-text">Generated on: ${escapeHtml(new Date().toLocaleDateString())} ${escapeHtml(new Date().toLocaleTimeString())}</p>
+              <p class="meta-text">Active Filter: Date: ${escapeHtml(dateFilter.toUpperCase())} | Sort: ${escapeHtml(sortBy.toUpperCase())}</p>
             </div>
           </div>
 
@@ -629,9 +630,9 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
 
   const handleShopPinVerify = async () => {
     if (!pendingPinCustomer) return;
-    const expected = (pendingPinCustomer.activation_pin || '').trim();
-    if (pinInput.trim() !== expected) {
-      setPinError('Incorrect PIN. Please try again.');
+    const res = await db.verifyCardPin(pendingPinCustomer.qr_code, pinInput.trim());
+    if (!res.valid) {
+      setPinError(res.error || 'Incorrect PIN. Please try again.');
       return;
     }
     await finishShopScan(pendingPinCustomer, getCardScanOutcome(pendingPinCustomer));
@@ -667,7 +668,7 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
         setScanErrorState(null);
         // PIN-protected card: stop the camera (so it cannot re-fire) and ask
         // for the customer's 4-digit code before filling the form.
-        if (customer.activation_pin) {
+        if (customer.has_pin || customer.activation_pin) {
           await stopCamera();
           setScannedCustomer(null);
           setScanDone(false);
@@ -1002,19 +1003,10 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
     }
     if (!shopDetails) return;
 
-    const allShops = await db.getShops();
-    const currentShop = allShops.find(s => s.id === shopDetails.id);
-    if (!currentShop || currentShop.password !== currentPassword) {
-      setAccountMsg('Current password is incorrect.');
-      setAccountMsgType('error');
-      setTimeout(() => setAccountMsg(''), 4000);
-      return;
-    }
-
     try {
-      const { error } = await db.updateShop(shopDetails.id, { password: newPassword });
-      if (error) {
-        setAccountMsg(error);
+      const { success, error } = await db.changePassword(currentPassword, newPassword);
+      if (!success || error) {
+        setAccountMsg(error || 'Current password is incorrect.');
         setAccountMsgType('error');
       } else {
         setAccountMsg('Password changed successfully.');

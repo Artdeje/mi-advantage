@@ -21,7 +21,7 @@ async function main() {
     database: cfg.database,
     charset: "utf8mb4",
     connectTimeout: 15000,
-    ...(cfg.ssl ? { ssl: { rejectUnauthorized: false } } : {}),
+    ...(cfg.ssl ? { ssl: { rejectUnauthorized: true } } : {}),
   });
   try {
     const raw = fs.readFileSync(path.join(process.cwd(), "mysql-schema.sql"), "utf-8");

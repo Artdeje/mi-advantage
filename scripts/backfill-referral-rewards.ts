@@ -15,7 +15,7 @@ async function main() {
   const conn = await mysql.createConnection({
     host: cfg.host, port: cfg.port, user: cfg.user,
     password: cfg.password, database: cfg.database, charset: "utf8mb4", timezone: "Z",
-    ...(cfg.ssl ? { ssl: { rejectUnauthorized: false } } : {}),
+    ...(cfg.ssl ? { ssl: { rejectUnauthorized: true } } : {}),
   });
   await conn.query("SET time_zone = '+00:00'");
   const [[s]]: any = await conn.query("SELECT credit_value_rwf v, credits_per_referral p FROM customization WHERE id='global-config'");

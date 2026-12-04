@@ -136,7 +136,7 @@ class ApiClient {
     return { data: body.customer as any, error: null };
   }
 
-  // --- Public subscription activation (mock mobile-money confirmation) ---
+  // --- Public subscription payment submission (recorded as pending verification) ---
   async activateSubscription(payload: {
     customerId: string;
     provider: string;
@@ -149,8 +149,96 @@ class ApiClient {
       body: JSON.stringify(payload),
     });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok) return { data: null as any, error: { message: body.error || "Activation failed" } };
-    return { data: body.customer as any, error: null };
+    if (!res.ok) {
+      return {
+        data: null as any,
+        pendingVerification: false,
+        message: null as string | null,
+        error: { message: body.error || "Payment submission failed" },
+      };
+    }
+    return {
+      data: body.customer as any,
+      pendingVerification: Boolean(body.pending_verification),
+      message: (body.message as string) || null,
+      error: null,
+    };
+  }
+
+  // --- Public shop self-registration (server hashes password & emails OTP) ---
+  async registerShop(payload: {
+    shop_name: string;
+    email: string;
+    password: string;
+    contract?: string;
+    rdb_certificate?: string;
+    business_type?: string;
+    discount_scope?: string;
+    description?: string;
+  }) {
+    const res = await fetch(`${this.baseUrl}/api/db/auth/register-shop`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, emailSent: false, error: body.error || "Shop registration failed" };
+    return { ok: true, emailSent: Boolean(body.emailSent), error: null as string | null };
+  }
+
+  // --- Public resend signup verification OTP (server-side only) ---
+  async resendVerification(email: string, userType: "admin" | "shop") {
+    const res = await fetch(`${this.baseUrl}/api/db/auth/resend-verification`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, userType }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: body.error || "Could not resend verification code" };
+    return { ok: true, error: null as string | null };
+  }
+
+  // --- Authenticated password change (admin/manager or shop) ---
+  async changePassword(currentPassword: string, newPassword: string) {
+    const res = await fetch(`${this.baseUrl}/api/db/auth/change-password`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...this.authHeaders() },
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: body.error || "Password change failed" };
+    return { ok: true, error: null as string | null };
+  }
+
+  // --- Server-side card PIN verification (returns short-lived signed pin_token) ---
+  async verifyCardPin(qrCode: string, pin: string) {
+    const res = await fetch(`${this.baseUrl}/api/db/auth/verify-card-pin`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...this.authHeaders() },
+      body: JSON.stringify({ qr_code: qrCode, pin }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return { valid: false, pinToken: null as string | null, error: body.error || "Incorrect PIN." };
+    return { valid: true, pinToken: (body.pin_token as string) || null, error: null as string | null };
+  }
+
+  // --- Public validated guest checkout sale ---
+  async createGuestSale(payload: {
+    shop_id: string;
+    customer_id?: string;
+    qr_code?: string;
+    amount_before_discount: number;
+    pin?: string;
+    pin_token?: string;
+  }) {
+    const res = await fetch(`${this.baseUrl}/api/db/auth/guest-sale`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return { sale: null as any, error: body.error || "Checkout failed" };
+    return { sale: body.sale as any, error: null as string | null };
   }
 
   // Placeholder for Supabase Auth compatibility (unused in MySQL mode)

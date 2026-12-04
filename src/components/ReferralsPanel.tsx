@@ -933,7 +933,9 @@ export default function ReferralsPanel() {
                                 </div>
                                 <div className="flex items-center gap-2">
                                   <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${badge[r.status]}`}>
-                                    {statusLabel[r.status]}
+                                    {r.status === "waiting" && r.subscription_status === "pending_verification"
+                                      ? "Payment submitted — verify"
+                                      : statusLabel[r.status]}
                                     {r.status === "earned" || r.status === "paid"
                                       ? ` · +${r.credits} (${rwf(r.credits * r.credit_value_rwf)})`
                                       : ""}

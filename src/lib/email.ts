@@ -1,3 +1,5 @@
+import { getSupabase } from "./supabaseClient";
+
 const EMAIL_API_URL = import.meta.env.VITE_EMAIL_API_URL || "";
 
 export async function sendEmail(
@@ -6,9 +8,12 @@ export async function sendEmail(
   html: string,
 ): Promise<{ success: boolean; error: string | null }> {
   try {
+    const token = getSupabase().getToken();
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch(`${EMAIL_API_URL}/api/send-email`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ to, subject, html }),
     });
     let data: any = {};

@@ -4,7 +4,8 @@ export interface Customer {
   email?: string | null; // optional — self-registered cards have no email
   phone: string;
   qr_code: string; // unique scan code (e.g., "CUST-001")
-  activation_pin?: string; // PIN required to confirm card use in a new session
+  activation_pin?: string; // PIN required to confirm card use (only visible to admins/managers)
+  has_pin?: boolean; // Server-computed indicator for public/shop scan prompts
   created_at: string;
   valid_until?: string; // Card validation/expiry date
   customer_type?: 'student' | 'other'; // Student/Other membership type
@@ -12,8 +13,8 @@ export interface Customer {
   university?: string; // University name when customer_type === 'student'
   referee_number?: string; // Optional referrer CARD ID used for referrer rewards
   card_status?: 'active' | 'renew' | 'suspended'; // Auto-managed card status
-  credit_status?: 'pending' | 'approved' | 'paid'; // Referrer reward credit lifecycle
-  subscription_status?: 'unpaid' | 'paid'; // Self-registration payment lifecycle
+  credit_status?: 'pending' | 'approved' | 'paid'; // Retired legacy column
+  subscription_status?: 'unpaid' | 'pending_verification' | 'paid'; // Self-registration payment lifecycle
 }
 
 export interface Admin {

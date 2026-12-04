@@ -97,6 +97,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
   // True once the scanned card's PIN has been verified in this session, so the
   // operator is not asked for the same PIN twice (scan + apply discount).
   const [cardPinVerified, setCardPinVerified] = useState(false);
+  const [verifiedPinToken, setVerifiedPinToken] = useState<string | null>(null);
   // Deep link ?shop=SHOP-1234 (from a scanned counter QR) pre-selects the shop.
   const [pendingShopCode, setPendingShopCode] = useState('');
   // Deep link ?card=CUST-0001 (from an external QR scanner) authenticates the card.
@@ -196,13 +197,15 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
     }, 3600);
   };
 
-  const handlePinVerify = () => {
+  const handlePinVerify = async () => {
     if (!pendingPinCustomer) return;
-    if (enteredPin !== pendingPinCustomer.activation_pin) {
-      setPinError('Incorrect PIN. Please try again.');
+    const res = await db.verifyCardPin(pendingPinCustomer.qr_code, enteredPin.trim());
+    if (!res.valid) {
+      setPinError(res.error || 'Incorrect PIN. Please try again.');
       return;
     }
     const verifiedCustomer = pendingPinCustomer;
+    setVerifiedPinToken(res.pinToken);
     setShowPinPrompt(false);
     setPendingPinCustomer(null);
     setEnteredPin('');
@@ -386,7 +389,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
       // System/shop scanner: a card PIN (when set) gates the discount form.
       // External/guest scanners always land on the partner directory.
       if (isShopSession) {
-        if (customer.activation_pin) {
+        if (customer.has_pin || customer.activation_pin) {
           setScannedCustomer(null);
           setScanDone(false);
           setCardPinVerified(false);
@@ -609,7 +612,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
         if (isShopSession) {
           // System/shop scanner: ask for the customer's card PIN (when one is
           // set) before revealing the pre-filled discount form.
-          if (customer.activation_pin) {
+          if (customer.has_pin || customer.activation_pin) {
             setScannedCustomer(null);
             setScanDone(false);
             setCardPinVerified(false);
@@ -676,7 +679,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
 
     // If the card has an activation PIN and it was not already verified at
     // scan time (e.g. a legacy deep link), require it before applying discount.
-    if (scannedCustomer.activation_pin && !cardPinVerified && !showDiscountPinPrompt) {
+    if ((scannedCustomer.has_pin || scannedCustomer.activation_pin) && !cardPinVerified && !showDiscountPinPrompt) {
       setShowDiscountPinPrompt(true);
       setDiscountPin('');
       setDiscountPinError(null);
@@ -684,23 +687,26 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
     }
 
     // Verify PIN if prompt was shown
-    if (scannedCustomer.activation_pin && !cardPinVerified && showDiscountPinPrompt) {
-      if (discountPin !== scannedCustomer.activation_pin) {
-        setDiscountPinError('Incorrect PIN. Please try again.');
+    let activeToken = verifiedPinToken;
+    if ((scannedCustomer.has_pin || scannedCustomer.activation_pin) && !cardPinVerified && showDiscountPinPrompt) {
+      const res = await db.verifyCardPin(scannedCustomer.qr_code, discountPin.trim());
+      if (!res.valid) {
+        setDiscountPinError(res.error || 'Incorrect PIN. Please try again.');
         return;
       }
-      // PIN correct — proceed with transaction (do NOT re-submit form)
+      activeToken = res.pinToken;
+      setVerifiedPinToken(res.pinToken);
       setShowDiscountPinPrompt(false);
       setDiscountPin('');
       setDiscountPinError(null);
       setCardPinVerified(true);
     }
 
-    await executeTransaction();
+    await executeTransaction(activeToken);
   };
 
   // Core transaction logic — called after PIN verification (if needed)
-  const executeTransaction = async () => {
+  const executeTransaction = async (pinTokenOverride?: string | null) => {
     if (!scannedCustomer) return;
 
     // Double check if card is blocked (absolute block at transaction time)
@@ -724,7 +730,16 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
 
     setIsSubmittingTx(true);
     try {
-      const { sale, error } = await db.createSale(selectedShopId, scannedCustomer.name, amountBefore, scannedCustomer.id);
+      const { sale, error } = await db.createSale(
+        selectedShopId,
+        scannedCustomer.name,
+        amountBefore,
+        scannedCustomer.id,
+        {
+          qrCode: scannedCustomer.qr_code,
+          pinToken: (pinTokenOverride ?? verifiedPinToken) || undefined,
+        },
+      );
       if (error) {
         alert(error);
       } else if (sale) {
@@ -736,6 +751,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
         setAmountBefore('');
         setScanErrorState(null);
         setCardPinVerified(false);
+        setVerifiedPinToken(null);
         setPinPurpose('guest');
 
         if (onNewSale) onNewSale();
@@ -826,14 +842,17 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
             />
             {discountPinError && <div className="bg-red-50 dark:bg-red-950/50 border border-red-100 dark:border-red-900 text-red-600 dark:text-red-400 p-3 rounded-xl text-xs text-center">{discountPinError}</div>}
             <button
-              onClick={() => {
-                if (discountPin === scannedCustomer.activation_pin) {
+              onClick={async () => {
+                const res = await db.verifyCardPin(scannedCustomer.qr_code, discountPin.trim());
+                if (res.valid) {
+                  setVerifiedPinToken(res.pinToken);
+                  setCardPinVerified(true);
                   setShowDiscountPinPrompt(false);
                   setDiscountPin('');
                   setDiscountPinError(null);
-                  executeTransaction();
+                  await executeTransaction(res.pinToken);
                 } else {
-                  setDiscountPinError('Incorrect PIN. Please try again.');
+                  setDiscountPinError(res.error || 'Incorrect PIN. Please try again.');
                 }
               }}
               className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-semibold cursor-pointer"

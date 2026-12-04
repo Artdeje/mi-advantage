@@ -212,7 +212,7 @@ export function printShopQrSvg(shop: Shop, qrValue: string, systemTitle: string)
   if (!w) return;
   w.document.open();
   w.document.write(
-    `<html><head><title>${shop.shop_name || "Shop"} Counter QR</title></head>` +
+    `<html><head><title>${String(shop.shop_name || "Shop").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")} Counter QR</title></head>` +
       `<body style="margin:0;display:flex;align-items:flex-start;justify-content:center;background:#fff">` +
       `<div style="width:340px">${svg.replace(
         /width="640" height="800"/,

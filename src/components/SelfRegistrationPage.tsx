@@ -155,20 +155,20 @@ export default function SelfRegistrationPage() {
     }
     setPaying(true);
     try {
-      const { customer: updated, error } = await db.activateCustomerSubscription({
+      const { customer: updated, pendingVerification, message, error } = await db.activateCustomerSubscription({
         customerId: customer.id,
         provider,
         senderPhone: senderPhone.trim(),
         txCode: txCode.trim(),
       });
       if (error || !updated) {
-        setPayMsg(error || 'Activation failed. Verify the transaction code and retry.');
+        setPayMsg(error || 'Payment submission failed. Verify the transaction code and retry.');
       } else {
         setCustomer(updated);
-        setPayMsg('');
+        setPayMsg(pendingVerification && message ? message : '');
       }
     } catch {
-      setPayMsg('Activation failed. Check your connection and retry.');
+      setPayMsg('Payment submission failed. Check your connection and retry.');
     } finally {
       setPaying(false);
     }
@@ -441,15 +441,26 @@ export default function SelfRegistrationPage() {
             </div>
 
             {/* Subscription payment */}
-            {!isPaid ? (
+            {isPaid ? (
+              <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-3xl p-6 text-center">
+                <p className="text-sm font-bold text-emerald-800 dark:text-emerald-200">Subscription active — show your Card ID ({customer.qr_code}) at any partner shop to save instantly.</p>
+              </div>
+            ) : customer.subscription_status === 'pending_verification' ? (
+              <div className="bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 rounded-3xl p-6 text-center space-y-2">
+                <p className="text-sm font-bold text-blue-800 dark:text-blue-200">Payment reference submitted — awaiting verification</p>
+                <p className="text-xs text-blue-700 dark:text-blue-300">
+                  {payMsg || 'An administrator or manager will verify your mobile-money transaction and activate your 1-year card shortly.'}
+                </p>
+              </div>
+            ) : (
               <form onSubmit={handlePay} className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900 rounded-3xl p-6 md:p-8 shadow-sm space-y-4">
                 <div className="flex items-center gap-3">
                   <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border border-amber-100 dark:border-amber-900">
                     <Shield className="w-5 h-5" />
                   </div>
                   <div>
-                    <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">Activate with subscription payment</h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Pay with mobile money, then enter the transaction code. Discounts unlock instantly for a full year.</p>
+                    <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">Submit subscription payment</h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Pay with mobile money, then submit the transaction code for confirmation. Once verified, discounts unlock for a full year.</p>
                   </div>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -475,14 +486,10 @@ export default function SelfRegistrationPage() {
                   </div>
                 )}
                 <button type="submit" disabled={paying} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer">
-                  {paying ? 'Confirming payment...' : 'Confirm payment & activate card'}
+                  {paying ? 'Submitting payment...' : 'Submit payment reference'}
                 </button>
-                <p className="text-[11px] text-slate-400 text-center">Paid at a counter instead? The shop or admin can activate your card — keep your Card ID safe.</p>
+                <p className="text-[11px] text-slate-400 text-center">Paid at a counter instead? An admin or manager can activate your card — keep your Card ID safe.</p>
               </form>
-            ) : (
-              <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-3xl p-6 text-center">
-                <p className="text-sm font-bold text-emerald-800 dark:text-emerald-200">Subscription active — show your Card ID ({customer.qr_code}) at any partner shop to save instantly.</p>
-              </div>
             )}
           </div>
         ) : (

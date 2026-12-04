@@ -140,7 +140,7 @@ export function getPool(): mysql.Pool {
       enableKeepAlive: true,
       keepAliveInitialDelay: 10000,
       timezone: "Z",
-      ...(cfg.ssl ? { ssl: { rejectUnauthorized: false } } : {}),
+      ...(cfg.ssl ? { ssl: { rejectUnauthorized: true } } : {}),
       // Keep the JSON contract of the previous Postgres layer:
       //  - TINYINT(1) -> boolean, DECIMAL -> number, DATE -> "YYYY-MM-DD".
       typeCast(field: any, next: () => any) {
