@@ -1329,47 +1329,20 @@ export class SupabaseDatabaseService {
     }
   }
 
-  // Approve / mark paid a referrer reward credit earned by a referred member.
-  async setCustomerCreditStatus(
-    id: string,
-    status: Customer["credit_status"],
-  ): Promise<{ success: boolean; error: string | null }> {
-    const customer = (await this.getCustomers()).find((c) => c.id === id);
-    const { error } = await this.updateCustomer(id, { credit_status: status });
-    if (error) return { success: false, error };
-    if (status === "approved") {
-      await this.addLog(
-        "Referrer Credit Approved",
-        "Admin",
-        this.currentUser?.email || "unknown",
-        `Approved referral credit for ${customer?.name || id}.`,
-      );
-    } else if (status === "paid") {
-      await this.addLog(
-        "Referrer Credit Paid",
-        "Admin",
-        this.currentUser?.email || "unknown",
-        `Marked referral credit as PAID for ${customer?.name || id}.`,
-      );
-    }
-    return { success: true, error: null };
-  }
-
-  // Remove a referral (full CRUD delete) — clears the referee and its credit.
+  // Remove an unearned referee link (server blocks removal once a reward is earned/paid).
   async clearCustomerReferee(
     id: string,
   ): Promise<{ success: boolean; error: string | null }> {
     const customer = (await this.getCustomers()).find((c) => c.id === id);
     const { error } = await this.updateCustomer(id, {
       referee_number: "",
-      credit_status: "pending",
     });
     if (error) return { success: false, error };
     await this.addLog(
-      "Referrer Credit Removed",
+      "Referral Link Removed",
       "Admin",
       this.currentUser?.email || "unknown",
-      `Removed referral record for ${customer?.name || id}.`,
+      `Removed referee link for ${customer?.name || id}.`,
     );
     return { success: true, error: null };
   }

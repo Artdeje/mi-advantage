@@ -17,7 +17,8 @@
     "db:init": "tsx scripts/db-init.ts",
     "email": "tsx server/email-server.ts",
     "api": "tsx server/api-server.ts",
-    "db:migrate-supabase": "tsx scripts/migrate-supabase-to-mysql.ts"
+    "db:migrate-supabase": "tsx scripts/migrate-supabase-to-mysql.ts",
+    "db:backfill-referrals": "tsx scripts/backfill-referral-rewards.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.14",

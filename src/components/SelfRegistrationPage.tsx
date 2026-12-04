@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import MemberReferralEarnings, { MemberReferralLookup } from "./MemberReferralEarnings";
 import { useSearchParams } from 'react-router-dom';
 import { db, buildCardUrl } from '../lib/supabase';
 import { Shop, Customer, Customization } from '../types';
@@ -405,6 +406,8 @@ export default function SelfRegistrationPage() {
               </button>
             </div>
 
+            <MemberReferralEarnings code={customer.qr_code} pin={customer.activation_pin || activationPin} />
+
             {/* Referral QR */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-6 md:p-8 shadow-sm">
               <div className="flex items-center gap-3 mb-2">
@@ -559,7 +562,7 @@ export default function SelfRegistrationPage() {
               {initialRef && (
                 <div className={`rounded-xl p-3 text-xs flex items-start gap-2 ${refereeName ? 'bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200' : 'bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300'}`}>
                   {refereeName ? (
-                    <><BadgeCheck className="w-4 h-4 shrink-0 mt-0.5" /><span>Referred by <strong>{refereeName}</strong> ({initialRef}) — they earn rewards when you shop.</span></>
+                    <><BadgeCheck className="w-4 h-4 shrink-0 mt-0.5" /><span>Referred by <strong>{refereeName}</strong> ({initialRef}) — they earn referral credit when you pay your first subscription.</span></>
                   ) : (
                     <><AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" /><span>Referrer {initialRef} was not found — you can still register, or correct the code below.</span></>
                   )}
@@ -596,6 +599,9 @@ export default function SelfRegistrationPage() {
               </button>
               <p className="text-[11px] text-slate-400 text-center">No email required. Your 14-day online card is free — subscription payment activates discounts + the 1-year physical card.</p>
             </form>
+
+            {/* Existing member referral credits lookup */}
+            <MemberReferralLookup joinUrlFor={buildJoinUrl} />
           </div>
         )}
 

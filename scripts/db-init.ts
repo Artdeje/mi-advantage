@@ -25,6 +25,40 @@ async function main() {
     const cleaned = raw.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
     const statements = cleaned.split(/;\s*(?:\n|$)/).map((s) => s.trim()).filter(Boolean);
     for (const stmt of statements) await conn.query(stmt);
+    // Columns added after the first release (CREATE TABLE IF NOT EXISTS won't add them).
+    const addColumns: [string, string, string][] = [
+      ["customization", "credit_value_rwf", "INT NOT NULL DEFAULT 500"],
+      ["customization", "credits_per_referral", "INT NOT NULL DEFAULT 1"],
+      ["referral_rewards", "referee_name", "VARCHAR(255) NOT NULL DEFAULT ''"],
+      ["referral_rewards", "referee_qr_code", "VARCHAR(50) NOT NULL DEFAULT ''"],
+    ];
+    for (const [table, col, def] of addColumns) {
+      const [r]: any = await conn.query(
+        "SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?",
+        [MYSQL_DATABASE, table, col]);
+      if (!r.length) { await conn.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${col}\` ${def}`); console.log(`+ ${table}.${col}`); }
+    }
+    // Preserve earned/paid referral rewards when a referred customer is deleted (ON DELETE SET NULL).
+    const [fkRows]: any = await conn.query(
+      `SELECT k.CONSTRAINT_NAME AS name, r.DELETE_RULE AS rule
+         FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k
+         JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS r
+           ON r.CONSTRAINT_SCHEMA = k.TABLE_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+        WHERE k.TABLE_SCHEMA = ? AND k.TABLE_NAME = 'referral_rewards' AND k.COLUMN_NAME = 'referee_id'`,
+      [MYSQL_DATABASE]);
+    for (const fk of fkRows) {
+      if (fk.rule !== "SET NULL") {
+        await conn.query(`ALTER TABLE \`referral_rewards\` DROP FOREIGN KEY \`${fk.name}\``);
+        await conn.query("ALTER TABLE `referral_rewards` MODIFY COLUMN `referee_id` VARCHAR(100) NULL");
+        await conn.query(
+          "ALTER TABLE `referral_rewards` ADD CONSTRAINT `fk_referral_rewards_referee` FOREIGN KEY (`referee_id`) REFERENCES `customers`(`id`) ON UPDATE CASCADE ON DELETE SET NULL");
+        console.log("~ referral_rewards.referee_id FK -> ON DELETE SET NULL");
+      }
+    }
+    await conn.query(
+      `UPDATE referral_rewards w JOIN customers c ON c.id = w.referee_id
+          SET w.referee_name = c.name, w.referee_qr_code = c.qr_code
+        WHERE w.referee_name = '' OR w.referee_qr_code = ''`);
     const [tables]: any = await conn.query("SHOW TABLES");
     console.log(`Applied ${statements.length} statements. Tables:`, tables.map((r: any) => Object.values(r)[0]).join(", "));
   } finally {

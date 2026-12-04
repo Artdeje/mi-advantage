@@ -149,6 +149,8 @@ CREATE TABLE IF NOT EXISTS customization (
     email_header_html LONGTEXT,
     email_footer_html LONGTEXT,
     custom_css LONGTEXT,
+    credit_value_rwf INT NOT NULL DEFAULT 500,
+    credits_per_referral INT NOT NULL DEFAULT 1,
     created_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
     updated_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -163,6 +165,41 @@ CREATE TABLE IF NOT EXISTS verification_codes (
     used BOOLEAN NOT NULL DEFAULT false,
     created_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
     INDEX idx_verification_codes_email (email)
+) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+-- Referral credits: ledger of earned credits (1 per referred member, only after
+-- their first subscription is paid) and cash payouts that consume them.
+CREATE TABLE IF NOT EXISTS referral_payouts (
+    id VARCHAR(100) PRIMARY KEY,
+    referrer_id VARCHAR(100) NOT NULL,
+    credits INT NOT NULL,
+    amount_rwf INT NOT NULL,
+    method VARCHAR(30) NOT NULL DEFAULT 'cash',
+    reference VARCHAR(255) DEFAULT '',
+    note VARCHAR(500) DEFAULT '',
+    paid_by VARCHAR(255) DEFAULT '',
+    created_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_payouts_referrer (referrer_id),
+    FOREIGN KEY (referrer_id) REFERENCES customers(id) ON UPDATE CASCADE ON DELETE CASCADE
+) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS referral_rewards (
+    id VARCHAR(100) PRIMARY KEY,
+    referrer_id VARCHAR(100) NOT NULL,
+    referee_id VARCHAR(100) NULL,
+    referee_name VARCHAR(255) NOT NULL DEFAULT '',
+    referee_qr_code VARCHAR(50) NOT NULL DEFAULT '',
+    credits INT NOT NULL DEFAULT 1,
+    credit_value_rwf INT NOT NULL DEFAULT 500,
+    status VARCHAR(10) NOT NULL DEFAULT 'earned',
+    payout_id VARCHAR(100) NULL,
+    earned_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
+    paid_at DATETIME(3) NULL,
+    UNIQUE KEY uq_reward_referee (referee_id),
+    INDEX idx_rewards_referrer_status (referrer_id, status),
+    FOREIGN KEY (referrer_id) REFERENCES customers(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    FOREIGN KEY (referee_id) REFERENCES customers(id) ON UPDATE CASCADE ON DELETE SET NULL,
+    FOREIGN KEY (payout_id) REFERENCES referral_payouts(id) ON UPDATE CASCADE ON DELETE SET NULL
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 INSERT IGNORE INTO customization (id, theme_color, title, subtitle, home_h1, home_h2, home_p)

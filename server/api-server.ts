@@ -14,6 +14,7 @@ import {
   uid,
   isEmailNotNullError,
 } from "./db";
+import { registerReferralRoutes, safeSettle, assertRefereeChangeAllowed } from "./referrals";
 
 const app = express();
 app.use(express.json({ limit: "5mb" }));
@@ -239,6 +240,7 @@ function authMiddleware(req: express.Request, res: express.Response, next: expre
 }
 
 app.use(authMiddleware);
+registerReferralRoutes(app);
 
 // ==========================================
 // AUTH ROUTES
@@ -669,6 +671,7 @@ app.post("/api/db/auth/activate-subscription", async (req, res) => {
         details: `Subscription activated for ${cust.qr_code} (${cust.name}) via ${provider}, Tx ${cleanTx}. 1-year validity from ${oneYear}.`,
       });
     } catch { /* audit is best-effort */ }
+    await safeSettle();
     const { data: updated, error: updatedErr } = await getDb()
       .from("customers").select("*").eq("id", customerId).maybeSingle();
     if (updatedErr) throw updatedErr;
@@ -765,6 +768,7 @@ app.post("/api/db/batch-update/:table", async (req, res) => {
     }
     const { error } = await getDb().from(table).update(data).in("id", ids);
     if (error) throw error;
+    if (table === "customers") await safeSettle();
     res.json({ updated: ids.length });
   } catch (err: any) { res.status(500).json({ error: err?.message }); }
 });
@@ -784,6 +788,7 @@ app.post("/api/db/:table/upsert", async (req, res) => {
     }
     const { error } = await getDb().from(table).upsert(rows, { onConflict: "id" });
     if (error) throw error;
+    if (table === "customers") await safeSettle();
     res.json({ upserted: rows.length });
   } catch (err: any) { res.status(500).json({ error: err?.message }); }
 });
@@ -972,6 +977,7 @@ app.post("/api/db/:table", async (req, res) => {
       error = retry.error;
     }
     if (error) throw error;
+    if (table === "customers") await safeSettle();
     res.json({ inserted: rows.length });
   } catch (err: any) { res.status(500).json({ error: err?.message }); }
 });
@@ -1009,6 +1015,14 @@ app.put("/api/db/:table/:id", async (req, res) => {
       delete data.discount_percent;
       delete data.email_verified;
     }
+    if (table === "customers" && "referee_number" in data) {
+      if (req.session?.role === "shop") {
+        delete data.referee_number;
+      } else {
+        const deny = await assertRefereeChangeAllowed(id, data.referee_number);
+        if (deny) { res.status(400).json({ error: deny }); return; }
+      }
+    }
     const finalKeys = Object.keys(data);
     if (finalKeys.length === 0) { res.json(null); return; }
     for (const k of finalKeys) {
@@ -1017,6 +1031,7 @@ app.put("/api/db/:table/:id", async (req, res) => {
     const { data: updated, error } = await getDb()
       .from(table).update(data).eq("id", id).select();
     if (error) throw error;
+    if (table === "customers") await safeSettle();
     res.json(coerceNumerics(table, (updated || [])[0] || null));
   } catch (err: any) { res.status(500).json({ error: err?.message }); }
 });
@@ -1041,6 +1056,7 @@ app.put("/api/db/:table", async (req, res) => {
     }
     const { error } = await getDb().from(table).update(data).match(filters);
     if (error) throw error;
+    if (table === "customers") await safeSettle();
     res.json({ updated: true });
   } catch (err: any) { res.status(500).json({ error: err?.message }); }
 });

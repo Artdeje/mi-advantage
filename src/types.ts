@@ -133,6 +133,9 @@ export interface Customization {
   email_footer_html?: string;
   // Custom CSS
   custom_css?: string;
+  // Referral credit settings (read from customization row)
+  credit_value_rwf?: number;
+  credits_per_referral?: number;
   // Timestamps
   updated_at?: string;
 }

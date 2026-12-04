@@ -5,26 +5,27 @@ Frontend: React 19 + Vite 6 + Tailwind 4. Backend: Express + MySQL + Nodemailer 
 
 ## Quick start
 
-Prerequisites: Node.js 20+, a Supabase project.
+Prerequisites: Node.js 20+, a MySQL / MariaDB database (Hostinger).
 
 1. Install dependencies:
    `npm install`
 2. Copy env and configure:
-   `copy .env.example .env` (Windows) or `cp .env.example .env`
-   Set `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SMTP_*` in `.env`. Leave `VITE_API_URL=""` and
-   `VITE_EMAIL_API_URL=""` empty for Vite dev proxy.
-3. Create tables + seed (run once in Supabase Dashboard → SQL Editor):
-   `supabase-schema.sql`
+   `cp .env.example .env`
+   Set `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE`, and `SMTP_*` in `.env`.
+   Leave `VITE_API_URL=""` and `VITE_EMAIL_API_URL=""` empty for the Vite dev proxy.
+3. Apply the schema (idempotent — safe to re-run):
+   `npm run db:init`
 4. Run all (API :3002 + email :3001 + Vite :3000):
    `npm run dev`
 
 ## Scripts
 
 - `npm run dev` — API + email + Vite concurrently
-- `npm run api` — Supabase API server only (`server/api-server.ts`, port `API_SERVER_PORT` / 3002)
+- `npm run api` — MySQL API server only (`server/api-server.ts`, port `API_SERVER_PORT` / 3002)
 - `npm run email` — SMTP email server only (`server/email-server.ts`, port `EMAIL_SERVER_PORT` / 3001)
-- `npm run db:seed-supabase` — one-off MySQL → Supabase data migration (needs local MySQL up + `SUPABASE_*` set)
-- `npm run db:init` — legacy local MySQL schema + seed via `mysql-schema.sql` (only for MySQL dev)
+- `npm run db:init` — apply `mysql-schema.sql` and incremental column/FK updates to the configured MySQL DB
+- `npm run db:migrate-supabase` — one-off Supabase → MySQL data migration
+- `npm run db:backfill-referrals` — one-off backfill from legacy `customers.credit_status` into `referral_rewards` / `referral_payouts` (supports `-- --dry-run`)
 - `npm run lint` — `tsc --noEmit`
 - `npm run build` — production build: Vite frontend + bundled API server (`dist/server.js`)
 - `npm run build:server` — bundle `server/api-server.ts` → `dist/server.js` only
@@ -36,45 +37,38 @@ Prerequisites: Node.js 20+, a Supabase project.
 See `.env.example` for all variables:
 
 - `VITE_API_URL`, `VITE_EMAIL_API_URL` — leave empty in dev (Vite proxy) and on
-  single-service production (same-origin `/api/...`). Only set explicit URLs if
-  the API lives on a different host.
-- `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` — Supabase project URL + **secret**
-  service_role key (server only; never put any key in `VITE_*`)
-- `MYSQL_HOST/PORT/USER/PASSWORD/DATABASE` — only for the one-off MySQL → Supabase migration
+  single-service production (same-origin `/api/...`).
+- `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` — Hostinger MySQL credentials (server only; never exposed to the browser).
 - `API_SERVER_PORT`, `EMAIL_SERVER_PORT`
 - `SMTP_HOST/PORT/USER/PASS/FROM_EMAIL` — Gmail app password
 - `APP_URL` — public URL of the app
 - `PORT` — respected first by the server (Render injects it); falls back to `API_SERVER_PORT`/3002 locally
 
+## Referral credits
+
+- **Rate:** 1 credit = 500 RWF (`customization.credit_value_rwf`, editable by admins; applies to future rewards while earned credits keep their snapshot value).
+- **Trigger:** A referrer earns 1 credit (`customization.credits_per_referral`) only after the referred member pays their **first subscription** (via online activation, admin-issued paid card, or admin payment confirmation). Enforced once per referred member via `UNIQUE(referee_id)`.
+- **Payouts:** Earned credits accrue automatically in `referral_rewards`. Admins record cash/MoMo/bank payouts in `referral_payouts` (FIFO deduction) from Admin → **Referrers**.
+- **Member view:** Returning or newly registered members can check their balance (credits & RWF), referred friends, payout history, and personal referral link on `/join` using their Card ID + 4-digit PIN.
+
 ## Deploy on Render (single Web Service)
 
-`render.yaml` pre-fills everything. One service hosts the React app + API + email:
+`render.yaml` pre-fills the build and start commands. One service hosts the React app + API + email:
 
-1. Live project `wbldciermnpgmlsookrs` already holds the data. Run
-   `supabase-migration-live.sql` once in the Supabase Dashboard → SQL Editor
-   (adds shop QR + subscription columns, products access, counter QR backfill).
-   (Fresh project instead? Run `supabase-schema.sql` — full schema + seed.)
-2. Set `SUPABASE_URL` + `SUPABASE_ANON_KEY` env vars in the Render dashboard
-   (anon key works with the project's public RLS policies).
-4. Set `SMTP_*` env vars (Gmail App Password, no spaces).
-5. Build Command: `npm install && npm run build` — Start Command: `node dist/server.js`.
-6. Seed once after deploy — either carry over MySQL data (start local MySQL, then
-   `SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... npm run db:seed-supabase`)
-   or POST to `/api/db/seed` once the service is up for default demo data.
-7. Health check: `GET /api/health`.
-
-## Default credentials (change in production!)
-
-- Admin: `artdeje@mail.com` / `admin123`
-- Shops: `kigalifashion@shop.com`, `simba@shop.com`, `inzora@shop.com`, `gisenyiresort@shop.com` / `shop123`
+1. Allow Render's outbound IP(s) under Hostinger hPanel → **Databases → Remote MySQL**.
+2. Set `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE`, and `SMTP_*` env vars in the Render dashboard.
+3. Run `npm run db:init` once against the database to ensure all tables exist.
+4. Build Command: `npm install && npm run build` — Start Command: `node dist/server.js`.
+5. Health check: `GET /api/health`.
 
 ## Security notes
 
-- Passwords are currently stored as plaintext for local XAMPP dev. Hash (bcrypt/argon2) before production.
-- API uses in-memory token sessions (24h TTL, hourly purge). Use Redis/JWT + persistent store for multi-instance production.
+- No hardcoded demo data or default admin passwords exist in the server; all accounts and settings are read from MySQL.
+- Passwords are hashed with bcrypt on creation (with legacy plaintext comparison fallback during transition).
+- API uses in-memory token sessions (24h TTL, hourly purge).
 - Email endpoint is rate-limited (30/min/IP) with recipient/subject/body validation.
 - All dynamic table/column identifiers are whitelisted/validated server-side; row limits capped (1000 read, 500 write).
-- `.env` is git-ignored — never commit real SMTP credentials. Rotate any credentials previously committed.
+- `.env` is git-ignored — never commit real database or SMTP credentials.
 
 ## Guest shopping (no member card)
 

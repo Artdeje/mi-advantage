@@ -79,6 +79,7 @@ import { useLiveRefresh } from "../lib/useLiveRefresh";
 import { QRCodeCanvas } from "qrcode.react";
 import ThemeToggle from "./ThemeToggle";
 import LiveBadge from "./LiveBadge";
+import ReferralsPanel from "./ReferralsPanel";
 import ShopCounterQr, { downloadShopQrSvg, printShopQrSvg } from "./ShopCounterQr";
 import {
   MemberCard,
@@ -949,12 +950,12 @@ export default function AdminDashboard({
     }
   };
 
-  // Remove a referee link from a customer (full CRUD delete of the referral).
+  // Remove a referee link from a customer (only allowed before a reward is earned/paid).
   const handleRemoveRefereeClick = async (c: Customer) => {
     if (
       !c.referee_number ||
       !confirm(
-        `Remove referee ${c.referee_number} from ${c.name} and reset its reward credit?`,
+        `Remove referrer ${c.referee_number} from ${c.name}? (Only allowed if no referral credit has been earned or paid yet.)`,
       )
     ) {
       return;
@@ -2819,7 +2820,7 @@ export default function AdminDashboard({
                     className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"
                   />
                   <p className="text-[10px] text-slate-400 mt-1">
-                    Enter the referrer&apos;s CARD ID so they earn reward credits.
+                    Enter the referrer&apos;s CARD ID. They earn 1 credit (500 RWF) once this member&apos;s first subscription is paid.
                   </p>
                 </div>
 
@@ -3036,270 +3037,8 @@ export default function AdminDashboard({
           </div>
         )}
 
-        {/* --- TAB: REFERRERS & REWARDS --- */}
-        {activeTab === "referrers" && (() => {
-          const refMap = new Map<string, Customer[]>();
-          customers.forEach((c) => {
-            const refCode = (c.referee_number || "").trim().toUpperCase();
-            if (refCode) {
-              const arr = refMap.get(refCode) || [];
-              arr.push(c);
-              refMap.set(refCode, arr);
-            }
-          });
-          const lookupReferee = (code: string) =>
-            customers.find(
-              (c) => c.qr_code.toUpperCase() === code.toUpperCase(),
-            );
-          const referrers = Array.from(refMap.entries()).sort(
-            (a, b) => b[1].length - a[1].length,
-          );
-          const creditFeatureReady =
-            customers.length === 0 ||
-            customers.some((c) => "credit_status" in c);
-
-          const countStatus = (arr: Customer[], s: string) =>
-            arr.filter((m) => (m.credit_status || "pending") === s).length;
-
-          const totalEarned = referrers.reduce(
-            (acc, [, arr]) => acc + arr.length,
-            0,
-          );
-          const totalApproved = referrers.reduce(
-            (acc, [, arr]) => acc + countStatus(arr, "approved"),
-            0,
-          );
-          const totalPaid = referrers.reduce(
-            (acc, [, arr]) => acc + countStatus(arr, "paid"),
-            0,
-          );
-
-          const getCreditBadge = (m: Customer) => {
-            const s = m.credit_status || "pending";
-            if (s === "approved")
-              return (
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 text-[9px] font-bold uppercase tracking-wider">
-                  Approved
-                </span>
-              );
-            if (s === "paid")
-              return (
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold uppercase tracking-wider">
-                  Paid
-                </span>
-              );
-            return (
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 text-[9px] font-bold uppercase tracking-wider">
-                Pending
-              </span>
-            );
-          };
-
-          const handleApproveCredit = async (id: string) => {
-            await db.setCustomerCreditStatus(id, "approved");
-            await loadData();
-          };
-          const handlePayCredit = async (id: string) => {
-            await db.setCustomerCreditStatus(id, "paid");
-            await loadData();
-          };
-          const handleApproveAll = async (arr: Customer[]) => {
-            for (const m of arr) {
-              if ((m.credit_status || "pending") === "pending") {
-                await db.setCustomerCreditStatus(m.id, "approved");
-              }
-            }
-            await loadData();
-          };
-          const handlePayAllApproved = async (arr: Customer[]) => {
-            if (
-              !confirm(
-                "Mark ALL approved credits for this referrer as PAID? This deducts them from the total credits earned. This action cannot be undone.",
-              )
-            )
-              return;
-            for (const m of arr) {
-              if (m.credit_status === "approved") {
-                await db.setCustomerCreditStatus(m.id, "paid");
-              }
-            }
-            await loadData();
-          };
-          const handleRemoveReferral = async (m: Customer) => {
-            if (
-              !confirm(
-                `Remove the referral record for ${m.name}? Their referee and credit will be cleared.`,
-              )
-            )
-              return;
-            await db.clearCustomerReferee(m.id);
-            await loadData();
-          };
-
-          return (
-            <div className="space-y-6" id="admin-referrers-panel">
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-6">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
-                  <div>
-                    <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2 uppercase tracking-wider">
-                      <Users className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                      Referrers, Credits &amp; Payments
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Every registered member that enters a referrer&apos;s CARD ID
-                      earns that referrer{" "}
-                      <span className="font-bold text-emerald-700 dark:text-emerald-300">1 reward credit</span>.
-                      Validate credits to approve them, then mark credits as
-                      <span className="font-bold text-slate-700 dark:text-slate-200"> PAID</span> when the
-                      company pays the referrer — paid credits are deducted from
-                      the total earned.
-                    </p>
-                  </div>
-                </div>
-
-                {!creditFeatureReady && (
-                  <div className="mb-5 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-xs font-semibold">
-                    Referrer credit validation (approve / mark paid) requires
-                    running <span className="font-mono">supabase-migration-v5.sql</span>{" "}
-                    in your Supabase SQL Editor. Referral tracking still works.
-                  </div>
-                )}
-
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-5">
-                  <div className="bg-emerald-50/50 dark:bg-emerald-950/50 border border-emerald-100 dark:border-emerald-900 rounded-xl p-4">
-                    <span className="text-[10px] uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400 block">Active Referrers</span>
-                    <span className="text-2xl font-bold text-emerald-700 dark:text-emerald-300">{referrers.length}</span>
-                  </div>
-                  <div className="bg-emerald-50/50 dark:bg-emerald-950/50 border border-emerald-100 dark:border-emerald-900 rounded-xl p-4">
-                    <span className="text-[10px] uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400 block">Total Earned</span>
-                    <span className="text-2xl font-bold text-emerald-700 dark:text-emerald-300">{totalEarned}</span>
-                  </div>
-                  <div className="bg-blue-50/50 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-900 rounded-xl p-4">
-                    <span className="text-[10px] uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400 block">Approved (Payable)</span>
-                    <span className="text-2xl font-bold text-blue-700 dark:text-blue-300">{totalApproved}</span>
-                  </div>
-                  <div className="bg-emerald-50/50 dark:bg-emerald-950/50 border border-emerald-100 dark:border-emerald-900 rounded-xl p-4">
-                    <span className="text-[10px] uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400 block">Paid (Deducted)</span>
-                    <span className="text-2xl font-bold text-emerald-700 dark:text-emerald-300">{totalPaid}</span>
-                  </div>
-                  <div className="bg-amber-50/50 dark:bg-amber-950/50 border border-amber-100 dark:border-amber-900 rounded-xl p-4">
-                    <span className="text-[10px] uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400 block">Outstanding</span>
-                    <span className="text-2xl font-bold text-amber-700 dark:text-amber-300">{Math.max(0, totalApproved - totalPaid)}</span>
-                  </div>
-                </div>
-
-                {referrers.length === 0 ? (
-                  <div className="p-10 text-center text-slate-400 text-sm">
-                    No referrals recorded yet. Add a{" "}
-                    <span className="font-bold">Referee Number</span> when
-                    registering a card in the QR Cards tab to start tracking rewards.
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {referrers.map(([refCode, referred]) => {
-                      const referee = lookupReferee(refCode);
-                      const pendingCount = countStatus(referred, "pending");
-                      const approvedCount = countStatus(referred, "approved");
-                      const paidCount = countStatus(referred, "paid");
-                      const hasApproved =
-                        approvedCount > 0 && approvedCount - paidCount > 0;
-                      return (
-                        <div key={refCode} className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                          <details className="group">
-                            <summary className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 cursor-pointer list-none hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                              <div className="flex items-center gap-3 min-w-[210px]">
-                                <div className="w-9 h-9 rounded-lg bg-emerald-600/10 dark:bg-emerald-500/20 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center text-emerald-700 dark:text-emerald-300 font-bold text-[10px]">
-                                  {refCode.replace("CUST-", "")}
-                                </div>
-                                <div>
-                                  <div className="font-bold text-slate-800 dark:text-slate-100 text-sm">
-                                    {refCode}
-                                    <span className="ml-2 text-[9px] font-bold uppercase tracking-wider text-slate-400">Referee</span>
-                                  </div>
-                                  <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                                    {referee
-                                      ? `${referee.name} • ${referee.email}`
-                                      : "Unregistered referee card"}
-                                  </div>
-                                </div>
-                              </div>
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold">{pendingCount} Pending</span>
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 text-[10px] font-bold">{approvedCount} Approved</span>
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">{paidCount} Paid</span>
-                              <span className="ml-auto flex items-center gap-2">
-                                {creditFeatureReady && pendingCount > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleApproveAll(referred); }}
-                                    className="px-3 py-1.5 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900 rounded-lg text-[10px] font-bold cursor-pointer"
-                                  >
-                                    Approve All Pending
-                                  </button>
-                                )}
-                                {creditFeatureReady && hasApproved && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => { e.preventDefault(); e.stopPropagation(); handlePayAllApproved(referred); }}
-                                    className="px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg text-[10px] font-bold cursor-pointer"
-                                  >
-                                    Mark Approved as Paid
-                                  </button>
-                                )}
-                                <span className="text-[10px] font-semibold text-slate-400 group-open:rotate-180 transition-transform">▾ Details</span>
-                              </span>
-                            </summary>
-                            <div className="px-4 pb-4">
-                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 py-2 border-t border-slate-100 dark:border-slate-800 text-[10px] text-slate-500 dark:text-slate-400 font-semibold">
-                                <span>Referred Member</span>
-                                <span className="hidden sm:inline">Credit Status</span>
-                              </div>
-                              {referred.map((m) => (
-                                <div key={m.id} className="flex flex-wrap items-center gap-3 py-2 border-t border-slate-100 dark:border-slate-800">
-                                  <span className="font-bold text-slate-700 dark:text-slate-200 text-xs min-w-[130px]">{m.name}</span>
-                                  <span className="text-slate-500 dark:text-slate-400 text-[10px] min-w-[150px]">{m.email}</span>
-                                  <span className="text-slate-500 dark:text-slate-400 text-[10px]">{m.qr_code}</span>
-                                  <span className="text-slate-400 text-[10px]">Joined {new Date(m.created_at).toLocaleDateString()}</span>
-                                  {getCreditBadge(m)}
-                                  <span className="ml-auto flex items-center gap-1.5">
-                                    {creditFeatureReady && (m.credit_status || "pending") === "pending" && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleApproveCredit(m.id)}
-                                        className="px-2.5 py-1 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900 rounded-lg text-[9px] font-bold cursor-pointer"
-                                      >
-                                        Approve
-                                      </button>
-                                    )}
-                                    {creditFeatureReady && m.credit_status === "approved" && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handlePayCredit(m.id)}
-                                        className="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg text-[9px] font-bold cursor-pointer"
-                                      >
-                                        Mark Paid
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => handleRemoveReferral(m)}
-                                      className="px-2.5 py-1 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900 rounded-lg text-[9px] font-bold cursor-pointer"
-                                    >
-                                      Remove
-                                    </button>
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          </details>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        })()}
+        {/* --- TAB: REFERRALS, CREDITS & PAYOUTS --- */}
+        {activeTab === "referrers" && <ReferralsPanel />}
 
         {/* --- TAB: LEDGERS, FILTERS & PDF EXPORTS --- */}
         {activeTab === "reports" && (
