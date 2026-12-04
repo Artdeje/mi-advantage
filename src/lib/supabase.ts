@@ -9,7 +9,7 @@ import {
   Admin,
   VerificationCode,
 } from "../types";
-import { getSupabase, updateSupabaseClient, resetSupabaseClient } from "./supabaseClient";
+import { getSupabase } from "./supabaseClient";
 import {
   sendEmail,
   codeEmailTemplate,
@@ -379,30 +379,6 @@ const DEFAULT_CUSTOMIZATION: Customization = {
   custom_css: '',
 };
 export class SupabaseDatabaseService {
-  updateConfig(url: string, key: string) {
-    return updateSupabaseClient(url, key);
-  }
-
-  resetConfig() {
-    return resetSupabaseClient();
-  }
-
-  getCurrentConfig() {
-    const useCustomConfig =
-      localStorage.getItem("mi_supabase_config_override") === "true";
-    return {
-      url:
-        (useCustomConfig && localStorage.getItem("mi_supabase_url")) ||
-        import.meta.env.VITE_SUPABASE_URL ||
-        "https://wbldciermnpgmlsookrs.supabase.co",
-      key:
-        (useCustomConfig && localStorage.getItem("mi_supabase_anon_key")) ||
-        import.meta.env.VITE_SUPABASE_ANON_KEY ||
-        "",
-      isOverridden: useCustomConfig,
-    };
-  }
-
   get currentUser(): AuthUser | null {
     const user = localStorage.getItem("mi_auth_user");
     return user ? JSON.parse(user) : null;
@@ -1860,31 +1836,6 @@ export class SupabaseDatabaseService {
         status: "invalid_keys",
         message: `Failed to connect. Check your Supabase URL & Anon Key. Details: ${err?.message || err}`,
         tables: tableStatus,
-      };
-    }
-  }
-
-  // Bootstrap demo rows live server-side (server/api-server.ts) and are
-  // optional: seeding is an administrator-only maintenance endpoint.
-  async seedDatabase(): Promise<{ success: boolean; error: string | null }> {
-    try {
-      const { ok, data } = await getSupabase().post("/api/db/seed");
-      if (!ok) {
-        const message = (data && data.error) || "Seeding failed (administrator session required).";
-        return { success: false, error: message };
-      }
-      await this.addLog(
-        "Database Seeded",
-        "System",
-        this.currentUser?.email || "system",
-        `Server seed completed: ${(data && data.message) || "done"}.`,
-      );
-      return { success: true, error: null };
-    } catch (err: any) {
-      console.error("Seeding failure:", err);
-      return {
-        success: false,
-        error: err?.message || "Error occurred during database seeding.",
       };
     }
   }

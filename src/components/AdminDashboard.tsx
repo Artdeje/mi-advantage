@@ -2286,7 +2286,7 @@ export default function AdminDashboard({
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Simba Supermarket"
+                    placeholder="Shop name"
                     value={shopName}
                     onChange={(e) => setShopName(e.target.value)}
                     className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"

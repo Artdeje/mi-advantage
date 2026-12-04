@@ -706,57 +706,6 @@ app.get("/api/db/auth/validate", (_req, res) => {
   res.json({ valid: true });
 });
 
-// Default seed (idempotent upserts). For existing MySQL data, use the
-// one-off migration script instead: npm run db:migrate-supabase
-const DEFAULT_SEED: Record<string, any[]> = {
-  admins: [
-    { id: "admin-1", name: "Super Administrator", email: "artdeje@mail.com", password: "admin123", role: "super_admin", status: "active", email_verified: true },
-  ],
-  shops: [
-    { id: "shop-1", shop_name: "Kigali Fashion House", discount_percent: 12, email: "kigalifashion@shop.com", password: "shop123", status: "approved", email_verified: true, qr_code: "SHOP-1001" },
-    { id: "shop-2", shop_name: "Simba Supermarket", discount_percent: 8, email: "simba@shop.com", password: "shop123", status: "approved", email_verified: true, qr_code: "SHOP-1002" },
-    { id: "shop-3", shop_name: "Inzora Rooftop Cafe", discount_percent: 15, email: "inzora@shop.com", password: "shop123", status: "approved", email_verified: true, qr_code: "SHOP-1003" },
-    { id: "shop-4", shop_name: "Gisenyi Beach Resort", discount_percent: 20, email: "gisenyiresort@shop.com", password: "shop123", status: "approved", email_verified: true, qr_code: "SHOP-1004" },
-  ],
-  customers: [
-    { id: "cust-1", name: "Jean Luc Mutara", email: "jeanluc@example.com", phone: "+250788123456", qr_code: "CUST-9821", valid_until: "2027-07-01", customer_type: "student", student_id: "STU-2023-0451", university: "University of Rwanda", referee_number: "", card_status: "active", credit_status: "pending", subscription_status: "paid" },
-    { id: "cust-2", name: "Aline Uwase", email: "aline@example.com", phone: "+250788654321", qr_code: "CUST-1123", valid_until: "2026-08-10", customer_type: "other", student_id: "", university: "", referee_number: "CUST-9821", card_status: "renew", credit_status: "pending", subscription_status: "paid" },
-    { id: "cust-3", name: "Eric Ndahiro", email: "ericn@example.com", phone: "+250789555666", qr_code: "CUST-4567", valid_until: "2027-07-03", customer_type: "other", student_id: "", university: "", referee_number: "CUST-9821", card_status: "active", credit_status: "pending", subscription_status: "paid" },
-    { id: "cust-4", name: "Marie Claire Uwineza", email: "claire@example.com", phone: "+250782111222", qr_code: "CUST-3049", valid_until: "2027-07-04", customer_type: "student", student_id: "STU-2024-1187", university: "Kigali Independent University", referee_number: "CUST-1123", card_status: "active", credit_status: "pending", subscription_status: "paid" },
-    { id: "cust-5", name: "Divine Karemera", email: "divine@example.com", phone: "+250783999888", qr_code: "CUST-8072", valid_until: "2027-07-05", customer_type: "other", student_id: "", university: "", referee_number: "CUST-1123", card_status: "active", credit_status: "pending", subscription_status: "paid" },
-  ],
-  products: [
-    { id: "prod-1", shop_id: "shop-1", name: "Kitenge Dress", price: 25000, stock: 20, description: "Vibrant Ankara print dress, tailored fit.", status: "active" },
-    { id: "prod-2", shop_id: "shop-1", name: "Men Shirt", price: 18000, stock: 35, description: "Classic cotton shirt, all sizes.", status: "active" },
-    { id: "prod-3", shop_id: "shop-2", name: "Milk 1L", price: 2000, stock: 100, description: "Fresh whole milk 1 litre.", status: "active" },
-    { id: "prod-4", shop_id: "shop-2", name: "Bread 500g", price: 1500, stock: 80, description: "Daily baked brown bread.", status: "active" },
-    { id: "prod-5", shop_id: "shop-3", name: "Cappuccino", price: 3500, stock: 50, description: "Double-shot cappuccino with art.", status: "active" },
-    { id: "prod-6", shop_id: "shop-4", name: "Day Pass", price: 15000, stock: 30, description: "Full-day resort access with lunch.", status: "active" },
-  ],
-  customization: [
-    { id: "global-config", theme_color: "green", title: "Mi Advantage QR Card Scan & Shop", subtitle: "Member Privilege Program", scan_title: "Member Scan & Loyalty Terminal", scan_subtitle: "Scan customer membership cards in real-time to compute discounts and record transaction logs.", home_h1: "Instant Merchant Discounts", home_h2: "QR Member Advantage System", home_p: "Scan your digital member card at any registered partner outlet to instantly redeem high-value discount privileges. Connect with top local merchants, supermarkets, and cafes seamlessly." },
-  ],
-};
-
-app.post("/api/db/seed", async (req, res) => {
-  // Re-seeding is an administrator-only maintenance action: it overwrites
-  // global branding and demo rows, so it must never be public.
-  if (req.session?.role !== "admin") {
-    res.status(403).json({ error: "Administrator session required." });
-    return;
-  }
-  try {
-    const db = getDb();
-    let upserted = 0;
-    const skipped: string[] = [];
-    for (const [table, rows] of Object.entries(DEFAULT_SEED)) {
-      const { error } = await db.from(table).upsert(rows, { onConflict: "id" });
-      if (error) skipped.push(`${table} (${error.message})`);
-      else upserted += rows.length;
-    }
-    res.json({ ok: true, message: `${upserted} rows upserted${skipped.length ? `, skipped: ${skipped.join("; ")}` : ""}.` });
-  } catch (err: any) { sendDbError(res, err); }
-});
 
 app.get("/api/db/check-column/:table/:column", async (req, res) => {
   const { table, column } = req.params;
@@ -1350,24 +1299,10 @@ const server = app.listen(PORT, "0.0.0.0", async () => {
     const { error } = await getDb().from("customization").select("id", { head: true });
     if (error) throw error;
     console.log("MySQL: connection OK.");
-    // Auto-seed default admin if none exists (prevents login lockout).
-    try {
-      const { data: admins, error: adminCheckErr } = await getDb().from("admins").select("id").limit(1);
-      console.log("Admin check:", admins?.length, "admins found", adminCheckErr?.message || "");
-      if (!admins || admins.length === 0) {
-        const hashedPw = await bcrypt.hash("admin123", SALT_ROUNDS);
-        const { error: insertErr } = await getDb().from("admins").insert({
-          id: "admin-1", name: "Super Administrator", email: "artdeje@mail.com",
-          password: hashedPw, role: "super_admin", status: "active", email_verified: true,
-        });
-        if (insertErr) {
-          console.error("Seed insert error:", insertErr.message);
-        } else {
-          console.log("Seeded default admin: artdeje@mail.com / admin123");
-        }
-      }
-    } catch (seedErr: any) {
-      console.error("Auto-seed admin failed:", seedErr?.message);
+    // No demo/default data is created: every account, shop and setting comes from the database.
+    const { data: admins } = await getDb().from("admins").select("id").limit(1);
+    if (!admins || admins.length === 0) {
+      console.warn("MySQL: no admin accounts exist. Insert one (bcrypt-hashed password) or run npm run db:migrate-supabase.");
     }
   } catch (err: any) {
     console.error(`MySQL: ${dbErrorMessage(err)}`);

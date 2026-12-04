@@ -52,7 +52,7 @@ class ApiClient {
   }
 
   // Generic server endpoint call (Bearer-protected) — used for non-table
-  // routes such as POST /api/db/seed.
+  // routes.
   async post(path: string, body?: unknown): Promise<{ ok: boolean; data: any }> {
     const res = await fetch(`${this.baseUrl}${path}`, {
       method: "POST",
