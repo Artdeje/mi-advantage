@@ -13,7 +13,7 @@ import "dotenv/config";
 import mysql from "mysql2/promise";
 import { toSqlValue } from "../server/db";
 
-const TABLES = ["admins", "shops", "customers", "products", "sales", "audit_logs", "customization", "verification_codes"];
+const TABLES = ["admins", "shops", "customers", "products", "sales", "audit_logs", "customization"];  // verification_codes are short-lived one-time codes, not migrated
 const PAGE = 1000;
 const DRY = process.argv.includes("--dry-run");
 
