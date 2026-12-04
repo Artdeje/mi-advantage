@@ -1,12 +1,14 @@
 // ============================================================
-// Referral credits.
+// Referral credits & work metrics.
 //   - 1 credit = `credit_value_rwf` RWF (customization row, default 500).
 //   - A referrer earns `credits_per_referral` (default 1) when the referred
 //     member's FIRST subscription is paid (customers.subscription_status='paid').
 //   - One reward per referred member (UNIQUE referee_id) => retries can't double-pay.
 //   - Deleting a referred member after earning keeps the reward (referee_id -> NULL)
 //     so audit & payout balances never drift.
-//   - Admin records cash payouts which consume earned rewards FIFO.
+//   - Admins and managers can view referral work metrics (with date filtering),
+//     confirm 1st subscription payments, and record cash payouts (FIFO deduction).
+//   - Global credit-rate settings remain restricted to admin / super_admin.
 // Balances are always computed from the ledger tables, never stored.
 // ============================================================
 import type { Express, Request, Response } from "express";
@@ -117,24 +119,61 @@ function maskName(name: string): string {
   return parts.map((p, i) => (i === 0 ? p : p[0] + ".")).join(" ");
 }
 
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseDateBounds(rawFrom?: unknown, rawTo?: unknown) {
+  const fromStr = typeof rawFrom === "string" && DATE_RE.test(rawFrom.trim()) ? rawFrom.trim() : null;
+  const toStr = typeof rawTo === "string" && DATE_RE.test(rawTo.trim()) ? rawTo.trim() : null;
+  const fromMs = fromStr ? Date.parse(`${fromStr}T00:00:00.000Z`) : null;
+  const toMs = toStr ? Date.parse(`${toStr}T23:59:59.999Z`) : null;
+  const active = fromMs !== null || toMs !== null;
+  const inRange = (ts: unknown): boolean => {
+    if (!active) return true;
+    if (!ts) return false;
+    const ms = ts instanceof Date ? ts.getTime() : Date.parse(String(ts));
+    if (!Number.isFinite(ms)) return false;
+    if (fromMs !== null && ms < fromMs) return false;
+    if (toMs !== null && ms > toMs) return false;
+    return true;
+  };
+  return { from: fromStr, to: toStr, active, inRange };
+}
+
+function dayKey(ts: unknown): string | null {
+  if (!ts) return null;
+  const d = ts instanceof Date ? ts : new Date(String(ts));
+  if (isNaN(d.getTime())) return null;
+  return d.toISOString().slice(0, 10);
+}
+
 type Ledger = {
   referrer_id: string | null;
   code: string;
   name: string | null;
   phone: string | null;
   referred: Row[];
+  unpaid_rewards: { id: string; credits: number; credit_value_rwf: number; earned_at: string | null }[];
   waiting: number;
   earned_credits: number;
   paid_credits: number;
   balance_credits: number;
   balance_rwf: number;
   paid_rwf: number;
+  period_referred: number;
+  period_qualified: number;
+  period_waiting: number;
+  period_earned_credits: number;
+  period_earned_rwf: number;
+  period_paid_credits: number;
+  period_paid_rwf: number;
   payouts: Row[];
 };
 
-async function buildLedgers(only?: { code?: string }) {
+async function buildLedgers(opts?: { code?: string; from?: unknown; to?: unknown }) {
   const pool = getPool();
   const settings = await getSettings();
+  const bounds = parseDateBounds(opts?.from, opts?.to);
+
   const [customers]: any = await pool.query(
     "SELECT id, name, phone, qr_code, referee_number, subscription_status, created_at FROM customers",
   );
@@ -154,9 +193,26 @@ async function buildLedgers(only?: { code?: string }) {
     if (!l) {
       const ref = byCode.get(code);
       l = {
-        referrer_id: ref?.id || null, code, name: ref?.name || null, phone: ref?.phone || null,
-        referred: [], waiting: 0, earned_credits: 0, paid_credits: 0, balance_credits: 0,
-        balance_rwf: 0, paid_rwf: 0, payouts: [],
+        referrer_id: ref?.id || null,
+        code,
+        name: ref?.name || null,
+        phone: ref?.phone || null,
+        referred: [],
+        unpaid_rewards: [],
+        waiting: 0,
+        earned_credits: 0,
+        paid_credits: 0,
+        balance_credits: 0,
+        balance_rwf: 0,
+        paid_rwf: 0,
+        period_referred: 0,
+        period_qualified: 0,
+        period_waiting: 0,
+        period_earned_credits: 0,
+        period_earned_rwf: 0,
+        period_paid_credits: 0,
+        period_paid_rwf: 0,
+        payouts: [],
       };
       ledgers.set(code, l);
     }
@@ -164,89 +220,227 @@ async function buildLedgers(only?: { code?: string }) {
   };
 
   const seenRewardIds = new Set<string>();
+  const allReferrals: Row[] = [];
+  const timelineMap = new Map<string, { date: string; referred: number; qualified: number; earned_rwf: number; paid_rwf: number }>();
+  const touchDay = (k: string | null) => {
+    if (!k) return null;
+    let bucket = timelineMap.get(k);
+    if (!bucket) {
+      bucket = { date: k, referred: 0, qualified: 0, earned_rwf: 0, paid_rwf: 0 };
+      timelineMap.set(k, bucket);
+    }
+    return bucket;
+  };
 
   // 1. Live customers linked via referee_number (covers waiting + live rewarded members).
   for (const c of customers as Row[]) {
     const code = String(c.referee_number || "").trim().toUpperCase();
-    if (!code || (only?.code && only.code !== code)) continue;
+    if (!code || (opts?.code && opts.code !== code)) continue;
     const l = get(code);
     const rw = rewardByReferee.get(c.id);
-    if (rw && rw.referrer_id === l.referrer_id) {
-      seenRewardIds.add(rw.id);
-    }
     const matchingRw = rw && rw.referrer_id === l.referrer_id ? rw : null;
+    if (matchingRw) seenRewardIds.add(matchingRw.id);
     const status: "waiting" | "earned" | "paid" | "void" = matchingRw ? matchingRw.status : "waiting";
     if (status === "waiting") l.waiting++;
-    l.referred.push({
+
+    const regInRange = bounds.inRange(c.created_at);
+    const earnInRange = matchingRw ? bounds.inRange(matchingRw.earned_at) : false;
+
+    const item = {
       id: c.id,
       name: c.name,
       qr_code: c.qr_code,
+      referrer_id: l.referrer_id,
+      referrer_code: l.code,
+      referrer_name: l.name || "Unregistered referrer",
       subscription_status: c.subscription_status || "unpaid",
       status,
       reward_id: matchingRw?.id || null,
       credits: matchingRw ? Number(matchingRw.credits) : 0,
       credit_value_rwf: matchingRw ? Number(matchingRw.credit_value_rwf) : settings.credit_value_rwf,
+      rwf_value: matchingRw && status !== "void" ? Number(matchingRw.credits) * Number(matchingRw.credit_value_rwf) : 0,
       earned_at: matchingRw?.earned_at || null,
       paid_at: matchingRw?.paid_at || null,
       registered_at: c.created_at,
       deleted: false,
-    });
+    };
+
+    if (!bounds.active || regInRange || earnInRange) {
+      l.referred.push(item);
+      allReferrals.push(item);
+    }
+    if (regInRange) {
+      l.period_referred++;
+      if (status === "waiting") l.period_waiting++;
+      const b = touchDay(dayKey(c.created_at));
+      if (b) b.referred++;
+    }
   }
 
-  // 2. Tally rewards + include any reward whose referred member was deleted or detached.
+  // 2. Tally all-time & period rewards + include rewards whose referred member was deleted or detached.
   for (const r of rewards as Row[]) {
     const referrer = byId.get(r.referrer_id);
     if (!referrer) continue;
     const code = String(referrer.qr_code).toUpperCase();
-    if (only?.code && only.code !== code) continue;
+    if (opts?.code && opts.code !== code) continue;
     const l = get(code);
+    const earnInRange = bounds.inRange(r.earned_at);
+    const credits = Number(r.credits);
+    const unitRwf = Number(r.credit_value_rwf);
+
     if (!seenRewardIds.has(r.id)) {
       const liveRef = r.referee_id ? byId.get(r.referee_id) : null;
-      l.referred.push({
+      const item = {
         id: r.referee_id || r.id,
         name: liveRef?.name || r.referee_name || "Deleted member",
         qr_code: liveRef?.qr_code || r.referee_qr_code || "—",
+        referrer_id: l.referrer_id,
+        referrer_code: l.code,
+        referrer_name: l.name || "Unregistered referrer",
         subscription_status: "paid",
         status: r.status,
         reward_id: r.id,
-        credits: Number(r.credits),
-        credit_value_rwf: Number(r.credit_value_rwf),
+        credits,
+        credit_value_rwf: unitRwf,
+        rwf_value: r.status !== "void" ? credits * unitRwf : 0,
         earned_at: r.earned_at || null,
         paid_at: r.paid_at || null,
         registered_at: r.earned_at || null,
         deleted: !liveRef,
+      };
+      if (!bounds.active || earnInRange) {
+        l.referred.push(item);
+        allReferrals.push(item);
+      }
+      if (earnInRange) {
+        l.period_referred++;
+        const b = touchDay(dayKey(r.earned_at));
+        if (b) b.referred++;
+      }
+    }
+
+    if (r.status === "void") continue;
+
+    // All-time live balance accounting (always exact for payouts)
+    l.earned_credits += credits;
+    if (r.status === "paid") {
+      l.paid_credits += credits;
+    } else {
+      l.balance_rwf += credits * unitRwf;
+      l.unpaid_rewards.push({
+        id: r.id,
+        credits,
+        credit_value_rwf: unitRwf,
+        earned_at: r.earned_at || null,
       });
     }
-    if (r.status === "void") continue;
-    l.earned_credits += Number(r.credits);
-    if (r.status === "paid") l.paid_credits += Number(r.credits);
-    else l.balance_rwf += Number(r.credits) * Number(r.credit_value_rwf);
+
+    // Period earned metrics
+    if (earnInRange) {
+      l.period_qualified++;
+      l.period_earned_credits += credits;
+      l.period_earned_rwf += credits * unitRwf;
+      const b = touchDay(dayKey(r.earned_at));
+      if (b) {
+        b.qualified++;
+        b.earned_rwf += credits * unitRwf;
+      }
+    }
   }
 
-  // 3. Attach payout history.
+  // 3. Attach payouts (all-time total + period-filtered list).
+  const allPayouts: Row[] = [];
   for (const p of payouts as Row[]) {
     const referrer = byId.get(p.referrer_id);
     if (!referrer) continue;
     const code = String(referrer.qr_code).toUpperCase();
-    if (only?.code && only.code !== code) continue;
+    if (opts?.code && opts.code !== code) continue;
     const l = get(code);
-    l.payouts.push({ ...p, credits: Number(p.credits), amount_rwf: Number(p.amount_rwf) });
-    l.paid_rwf += Number(p.amount_rwf);
+    const credits = Number(p.credits);
+    const amountRwf = Number(p.amount_rwf);
+    l.paid_rwf += amountRwf;
+
+    if (bounds.inRange(p.created_at)) {
+      const entry = {
+        ...p,
+        credits,
+        amount_rwf: amountRwf,
+        referrer_code: l.code,
+        referrer_name: l.name || l.code,
+        referrer_phone: l.phone || "",
+      };
+      l.payouts.push(entry);
+      allPayouts.push(entry);
+      l.period_paid_credits += credits;
+      l.period_paid_rwf += amountRwf;
+      const b = touchDay(dayKey(p.created_at));
+      if (b) b.paid_rwf += amountRwf;
+    }
   }
 
+  let allTimeBalanceCredits = 0;
+  let allTimeBalanceRwf = 0;
   for (const l of ledgers.values()) {
     l.balance_credits = l.earned_credits - l.paid_credits;
+    allTimeBalanceCredits += l.balance_credits;
+    allTimeBalanceRwf += l.balance_rwf;
+    l.referred.sort((a, b) =>
+      String(b.earned_at || b.registered_at || "").localeCompare(String(a.earned_at || a.registered_at || "")),
+    );
   }
-  return { settings, ledgers: Array.from(ledgers.values()) };
+
+  let outLedgers = Array.from(ledgers.values());
+  if (bounds.active) {
+    outLedgers = outLedgers.filter(
+      (l) => l.period_referred > 0 || l.period_qualified > 0 || l.payouts.length > 0,
+    );
+  }
+
+  allReferrals.sort((a, b) =>
+    String(b.registered_at || b.earned_at || "").localeCompare(String(a.registered_at || a.earned_at || "")),
+  );
+  allPayouts.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+  const timeline = Array.from(timelineMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+
+  return {
+    settings,
+    filter: { from: bounds.from, to: bounds.to, active: bounds.active },
+    ledgers: outLedgers,
+    allReferrals,
+    allPayouts,
+    timeline,
+    allTimeBalanceCredits,
+    allTimeBalanceRwf,
+  };
 }
 
-function requireAdmin(req: Request, res: Response): boolean {
+// Staff check: super_admin, admin, and manager all authenticate with role === "admin"
+// (distinguished by session.adminRole).
+function requireStaff(req: Request, res: Response): boolean {
   const s = (req as any).session;
   if (!s || s.role !== "admin") {
-    res.status(403).json({ error: "Administrator session required." });
+    res.status(403).json({ error: "Administrator or manager session required." });
     return false;
   }
   return true;
+}
+
+function requireAdminOnly(req: Request, res: Response): boolean {
+  if (!requireStaff(req, res)) return false;
+  const role = (req as any).session?.adminRole || "admin";
+  if (role === "manager") {
+    res.status(403).json({ error: "Only administrators can change referral rate settings." });
+    return false;
+  }
+  return true;
+}
+
+function staffActor(req: Request): { email: string; role: string; label: string } {
+  const s = (req as any).session || {};
+  const email = String(s.email || "admin");
+  const role = String(s.adminRole || "admin");
+  const roleTag = role === "manager" ? "manager" : role === "super_admin" ? "super_admin" : "admin";
+  return { email, role: roleTag, label: `${email} (${roleTag})` };
 }
 
 function fail(res: Response, err: any) {
@@ -299,35 +493,77 @@ export function registerReferralRoutes(app: Express) {
     } catch (err: any) { fail(res, err); }
   });
 
-  // ---- Admin ----
+  // ---- Admin & Manager: Referral work metrics + date filter ----
   app.get("/api/db/referrals/summary", async (req, res) => {
-    if (!requireAdmin(req, res)) return;
+    if (!requireStaff(req, res)) return;
     try {
       await safeSettle();
-      const { settings, ledgers } = await buildLedgers();
-      ledgers.sort((a, b) => b.balance_rwf - a.balance_rwf || b.referred.length - a.referred.length);
-      const sum = (f: (l: Ledger) => number) => ledgers.reduce((a, l) => a + f(l), 0);
-      res.json({
+      const {
         settings,
+        filter,
+        ledgers,
+        allReferrals,
+        allPayouts,
+        timeline,
+        allTimeBalanceCredits,
+        allTimeBalanceRwf,
+      } = await buildLedgers({ from: req.query.from, to: req.query.to });
+
+      ledgers.sort(
+        (a, b) =>
+          b.period_referred - a.period_referred ||
+          b.balance_rwf - a.balance_rwf ||
+          b.referred.length - a.referred.length,
+      );
+
+      const sum = (f: (l: Ledger) => number) => ledgers.reduce((a, l) => a + f(l), 0);
+      const periodReferred = sum((l) => l.period_referred);
+      const periodQualified = sum((l) => l.period_qualified);
+      const periodWaiting = sum((l) => l.period_waiting);
+      const convertedAmongReferred = allReferrals.filter(
+        (r) => r.status === "earned" || r.status === "paid",
+      ).length;
+      const conversionRate =
+        allReferrals.length > 0 ? Math.round((convertedAmongReferred / allReferrals.length) * 100) : 0;
+
+      const actor = staffActor(req);
+
+      res.json({
+        filter,
+        settings,
+        permissions: {
+          role: actor.role,
+          can_payout: true,
+          can_confirm_payment: true,
+          can_void: true,
+          can_edit_settings: actor.role !== "manager",
+        },
         totals: {
           referrers: ledgers.length,
-          referred: sum((l) => l.referred.length),
-          waiting: sum((l) => l.waiting),
-          earned_credits: sum((l) => l.earned_credits),
-          paid_credits: sum((l) => l.paid_credits),
-          balance_credits: sum((l) => l.balance_credits),
-          balance_rwf: sum((l) => l.balance_rwf),
-          paid_rwf: sum((l) => l.paid_rwf),
+          referred: periodReferred,
+          qualified: periodQualified,
+          conversion_rate: conversionRate,
+          waiting: periodWaiting,
+          earned_credits: sum((l) => l.period_earned_credits),
+          earned_rwf: sum((l) => l.period_earned_rwf),
+          payouts_count: allPayouts.length,
+          paid_credits: sum((l) => l.period_paid_credits),
+          paid_rwf: sum((l) => l.period_paid_rwf),
+          // Always reflect the real live unpaid balance owed across referrers
+          balance_credits: allTimeBalanceCredits,
+          balance_rwf: allTimeBalanceRwf,
         },
         referrers: ledgers,
+        recent_referrals: allReferrals,
+        recent_payouts: allPayouts,
+        timeline,
       });
     } catch (err: any) { fail(res, err); }
   });
 
-  // Confirm a waiting member's first subscription payment (e.g. cash paid to admin)
-  // and immediately settle the referrer's reward credit.
+  // ---- Admin & Manager: Confirm a waiting member's first subscription payment ----
   app.post("/api/db/referrals/confirm-subscription/:customerId", async (req, res) => {
-    if (!requireAdmin(req, res)) return;
+    if (!requireStaff(req, res)) return;
     try {
       const customerId = req.params.customerId;
       const pool = getPool();
@@ -344,10 +580,10 @@ export function registerReferralRoutes(app: Express) {
           "UPDATE customers SET subscription_status = 'paid', card_status = 'active', valid_until = ? WHERE id = ?",
           [nextValidUntil, customerId],
         );
-        const admin = (req as any).session?.email || "admin";
+        const actor = staffActor(req);
         await audit(
-          "Subscription Paid (Admin)", "Admin", admin,
-          `Confirmed 1st subscription payment for ${cust.name} (${cust.qr_code}). Card active until ${nextValidUntil}.`,
+          "Subscription Paid", "Admin", actor.email,
+          `Confirmed 1st subscription payment for ${cust.name} (${cust.qr_code}) by ${actor.label}. Card active until ${nextValidUntil}.`,
           { customer_id: customerId },
         );
       }
@@ -356,8 +592,9 @@ export function registerReferralRoutes(app: Express) {
     } catch (err: any) { fail(res, err); }
   });
 
+  // ---- Admin & Manager: Record cash/MoMo/bank payout (FIFO) ----
   app.post("/api/db/referrals/payouts", async (req, res) => {
-    if (!requireAdmin(req, res)) return;
+    if (!requireStaff(req, res)) return;
     const referrerId = String(req.body?.referrer_id || "");
     const credits = Number(req.body?.credits);
     const method = String(req.body?.method || "cash").slice(0, 30);
@@ -391,35 +628,42 @@ export function registerReferralRoutes(app: Express) {
         ids.push(r.id);
       }
       const payoutId = uid("pay");
-      const admin = (req as any).session?.email || "admin";
+      const actor = staffActor(req);
       await conn.query(
         "INSERT INTO referral_payouts (id, referrer_id, credits, amount_rwf, method, reference, note, paid_by) VALUES (?,?,?,?,?,?,?,?)",
-        [payoutId, referrerId, credits, amount, method, reference, note, admin]);
+        [payoutId, referrerId, credits, amount, method, reference, note, actor.label]);
       await conn.query(
         "UPDATE referral_rewards SET status = 'paid', payout_id = ?, paid_at = CURRENT_TIMESTAMP(3) WHERE id IN (?)",
         [payoutId, ids]);
       await conn.commit();
-      await audit("Referral Payout Recorded", "Admin", admin, `Paid ${credits} credit(s) = ${amount} RWF to referrer ${referrerId} via ${method}${reference ? ` (${reference})` : ""}.`, { customer_id: referrerId });
-      res.json({ ok: true, payout_id: payoutId, credits, amount_rwf: amount });
+      await audit(
+        "Referral Payout Recorded", "Admin", actor.email,
+        `Paid ${credits} credit(s) = ${amount} RWF to referrer ${referrerId} via ${method}${reference ? ` (${reference})` : ""} — recorded by ${actor.label}.`,
+        { customer_id: referrerId },
+      );
+      res.json({ ok: true, payout_id: payoutId, credits, amount_rwf: amount, paid_by: actor.label });
     } catch (err: any) {
       try { await conn?.rollback(); } catch { /* ignore */ }
       fail(res, err);
     } finally { conn?.release(); }
   });
 
+  // ---- Admin & Manager: Void an unpaid reward ----
   app.post("/api/db/referrals/:id/void", async (req, res) => {
-    if (!requireAdmin(req, res)) return;
+    if (!requireStaff(req, res)) return;
     try {
       const [r]: any = await getPool().query(
         "UPDATE referral_rewards SET status = 'void' WHERE id = ? AND status = 'earned'", [req.params.id]);
       if (!r.affectedRows) { res.status(400).json({ error: "Only earned (unpaid) rewards can be voided." }); return; }
-      await audit("Referral Credit Voided", "Admin", (req as any).session?.email || "admin", `Voided reward ${req.params.id}.`);
+      const actor = staffActor(req);
+      await audit("Referral Credit Voided", "Admin", actor.email, `Voided reward ${req.params.id} (by ${actor.label}).`);
       res.json({ ok: true });
     } catch (err: any) { fail(res, err); }
   });
 
+  // ---- Admin / Super Admin only: Update global credit rate ----
   app.put("/api/db/referrals/settings", async (req, res) => {
-    if (!requireAdmin(req, res)) return;
+    if (!requireAdminOnly(req, res)) return;
     const value = Number(req.body?.credit_value_rwf);
     const per = Number(req.body?.credits_per_referral);
     if (!Number.isInteger(value) || value <= 0 || !Number.isInteger(per) || per <= 0) {
@@ -428,7 +672,11 @@ export function registerReferralRoutes(app: Express) {
     try {
       await getPool().query(
         "UPDATE customization SET credit_value_rwf = ?, credits_per_referral = ? WHERE id = 'global-config'", [value, per]);
-      await audit("Referral Settings Updated", "Admin", (req as any).session?.email || "admin", `1 credit = ${value} RWF; ${per} credit(s) per referral (applies to future rewards).`);
+      const actor = staffActor(req);
+      await audit(
+        "Referral Settings Updated", "Admin", actor.email,
+        `1 credit = ${value} RWF; ${per} credit(s) per referral (applies to future rewards, by ${actor.label}).`,
+      );
       res.json({ ok: true });
     } catch (err: any) { fail(res, err); }
   });

@@ -48,7 +48,7 @@ See `.env.example` for all variables:
 
 - **Rate:** 1 credit = 500 RWF (`customization.credit_value_rwf`, editable by admins; applies to future rewards while earned credits keep their snapshot value).
 - **Trigger:** A referrer earns 1 credit (`customization.credits_per_referral`) only after the referred member pays their **first subscription** (via online activation, admin-issued paid card, or admin payment confirmation). Enforced once per referred member via `UNIQUE(referee_id)`.
-- **Payouts:** Earned credits accrue automatically in `referral_rewards`. Admins record cash/MoMo/bank payouts in `referral_payouts` (FIFO deduction) from Admin → **Referrers**.
+- **Work metrics & payouts (Admin & Manager):** Both administrators and managers can view referral work metrics (total people referred, paid referrals & conversion rate, waiting count, credits earned, payouts made, and live unpaid balance), filter by date presets or custom date ranges, inspect the Referrals Made and Payouts Log tables (with CSV export), confirm 1st subscription payments, and record cash/MoMo/Airtel/bank payouts in `referral_payouts` (FIFO deduction, tagged with the staff email and role). Global rate edits remain restricted to admins/super admins.
 - **Member view:** Returning or newly registered members can check their balance (credits & RWF), referred friends, payout history, and personal referral link on `/join` using their Card ID + 4-digit PIN.
 
 ## Deploy on Render (single Web Service)

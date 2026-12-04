@@ -79,7 +79,7 @@ import { useLiveRefresh } from "../lib/useLiveRefresh";
 import { QRCodeCanvas } from "qrcode.react";
 import ThemeToggle from "./ThemeToggle";
 import LiveBadge from "./LiveBadge";
-import ReferralsPanel from "./ReferralsPanel";
+import ReferralsPanel, { ReferralMetricsStrip } from "./ReferralsPanel";
 import ShopCounterQr, { downloadShopQrSvg, printShopQrSvg } from "./ShopCounterQr";
 import {
   MemberCard,
@@ -2584,6 +2584,9 @@ export default function AdminDashboard({
                 <span className="text-lg font-bold text-slate-800 dark:text-slate-100">{shops.length} Active</span>
               </div>
             </div>
+
+            {/* REFERRAL PROGRAM WORK METRICS (VISIBLE TO ADMIN & MANAGER) */}
+            <ReferralMetricsStrip onOpenReferrals={() => handleTabClick("referrers")} />
 
             {/* INTERACTIVE CHARTS ROW */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
