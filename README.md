@@ -1,7 +1,7 @@
 # Mi Advantage — QR Card Scan & Shop Discount Management
 
 QR member-card discount system with Admin, Shop, and public Customer scan portals.
-Frontend: React 19 + Vite 6 + Tailwind 4. Backend: Express + Supabase (Postgres) + Nodemailer SMTP.
+Frontend: React 19 + Vite 6 + Tailwind 4. Backend: Express + MySQL + Nodemailer SMTP.
 
 ## Quick start
 

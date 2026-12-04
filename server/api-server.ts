@@ -12,7 +12,6 @@ import {
   coerceNumerics,
   escapeLike,
   uid,
-  isServiceRole,
   isEmailNotNullError,
 } from "./db";
 
@@ -90,10 +89,9 @@ app.use((req, res, next) => {
 });
 
 // ==========================================
-// DATABASE — Supabase (Postgres) via service_role.
-// Schema + seed live in supabase-schema.sql (run once in the Supabase
-// SQL Editor). The API server is the only data accessor; the browser
-// never sees a Supabase key. API contract is unchanged from MySQL days.
+// DATABASE — MySQL (Hostinger) via mysql2.
+// Schema lives in mysql-schema.sql (apply with `npm run db:init`).
+// The API server is the only data accessor; the browser never sees DB credentials.
 // ==========================================
 
 const ALLOWED_TABLES = new Set([
@@ -709,7 +707,7 @@ app.get("/api/db/auth/validate", (_req, res) => {
 });
 
 // Default seed (idempotent upserts). For existing MySQL data, use the
-// one-off migration script instead: npm run db:seed-supabase
+// one-off migration script instead: npm run db:migrate-supabase
 const DEFAULT_SEED: Record<string, any[]> = {
   admins: [
     { id: "admin-1", name: "Super Administrator", email: "artdeje@mail.com", password: "admin123", role: "super_admin", status: "active", email_verified: true },
@@ -767,7 +765,7 @@ app.get("/api/db/check-column/:table/:column", async (req, res) => {
   try {
     const { data, error } = await getDb().from(table).select(column).limit(1);
     if (error) {
-      if (/column .* does not exist|does not exist/i.test(error.message)) {
+      if (/unknown column|column .* does not exist|does not exist/i.test(error.message)) {
         res.json({ exists: false }); return;
       }
       throw error;
@@ -1344,17 +1342,14 @@ process.on("uncaughtException", (err: any) => {
 const PORT = Number(process.env.PORT || process.env.API_SERVER_PORT || 3002);
 const server = app.listen(PORT, "0.0.0.0", async () => {
   console.log(`Mi Advantage API server running on http://localhost:${PORT}`);
-  console.log(`DB: Supabase ${process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "(not configured)"}`);
-  if (!isServiceRole()) {
-    console.warn("DB: running with anon key — writes obey table RLS policies. For full access, set SUPABASE_SERVICE_ROLE_KEY.");
-  }
+  console.log(`DB: MySQL ${process.env.MYSQL_HOST || "(not configured)"}/${process.env.MYSQL_DATABASE || ""}`);
   console.log(`Auth: token-based sessions (${SESSION_TTL / 3600000}h TTL)`);
-  // Startup connectivity probe: warn clearly if Supabase is down, but STAY UP
+  // Startup connectivity probe: warn clearly if MySQL is down, but STAY UP
   // so the frontend receives JSON 503s instead of proxy ECONNRESET.
   try {
     const { error } = await getDb().from("customization").select("id", { head: true });
     if (error) throw error;
-    console.log("Supabase: connection OK.");
+    console.log("MySQL: connection OK.");
     // Auto-seed default admin if none exists (prevents login lockout).
     try {
       const { data: admins, error: adminCheckErr } = await getDb().from("admins").select("id").limit(1);
@@ -1375,7 +1370,7 @@ const server = app.listen(PORT, "0.0.0.0", async () => {
       console.error("Auto-seed admin failed:", seedErr?.message);
     }
   } catch (err: any) {
-    console.error(`Supabase: ${dbErrorMessage(err)}`);
+    console.error(`MySQL: ${dbErrorMessage(err)}`);
   }
 });
 server.on("error", (err: NodeJS.ErrnoException) => {

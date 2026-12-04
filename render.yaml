@@ -2,14 +2,8 @@
 # Apply: `render blueprint launch` or connect the repo in the Render dashboard
 # (the dashboard reads this file and pre-fills Build / Start commands).
 #
-# DATABASE — Supabase (Postgres). Before first deploy:
-#   1. Create a project at https://supabase.com/dashboard
-#   2. Run supabase-schema.sql once in the Supabase Dashboard → SQL Editor
-#   3. Set SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY below (dashboard env vars).
-#      Use the "secret" service_role key — NEVER the anon key, and never in VITE_*.
-# Existing MySQL data? Start local MySQL (XAMPP) and run once:
-#   SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... npm run db:seed-supabase
-# Fresh database? The app seeds defaults itself: POST /api/db/seed once online.
+# DATABASE — Hostinger MySQL. Run `npm run db:init` once, set the MYSQL_* env vars
+# below, and allow this service's outbound IP in hPanel -> Remote MySQL.
 services:
   - type: web
     name: mi-advantage
@@ -27,16 +21,16 @@ services:
         value: ""
       - key: VITE_EMAIL_API_URL
         value: ""
-      # --- Supabase (Project Settings → API) ---
-      # Live project: https://wbldciermnpgmlsookrs.supabase.co
-      # Paste the anon key into SUPABASE_ANON_KEY (works with the project's
-      # public RLS policies). Upgrade path: paste the "secret" service_role
-      # key into SUPABASE_SERVICE_ROLE_KEY + lock down RLS (supabase-schema.sql).
-      - key: SUPABASE_URL
-        value: https://wbldciermnpgmlsookrs.supabase.co
-      - key: SUPABASE_ANON_KEY
+      # --- Hostinger MySQL ---
+      - key: MYSQL_HOST
+        value: srv939.hstgr.io
+      - key: MYSQL_PORT
+        value: "3306"
+      - key: MYSQL_USER
         sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
+      - key: MYSQL_PASSWORD
+        sync: false
+      - key: MYSQL_DATABASE
         sync: false
       # --- Gmail SMTP (App Password, no spaces) ---
       - key: SMTP_HOST
