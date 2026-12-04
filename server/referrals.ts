@@ -12,12 +12,12 @@
 // Balances are always computed from the ledger tables, never stored.
 // ============================================================
 import type { Express, Request, Response } from "express";
-import { getPool, uid, dbErrorMessage, isDbConnectionError } from "./db";
+import { getPool, poolQuery, uid, dbErrorMessage, isDbConnectionError } from "./db";
 
 type Row = Record<string, any>;
 
 async function getSettings(): Promise<{ credit_value_rwf: number; credits_per_referral: number }> {
-  const [rows]: any = await getPool().query(
+  const [rows]: any = await poolQuery(
     "SELECT credit_value_rwf, credits_per_referral FROM customization WHERE id = 'global-config' LIMIT 1",
   );
   const r = rows[0] || {};
@@ -31,7 +31,7 @@ async function getSettings(): Promise<{ credit_value_rwf: number; credits_per_re
 
 async function audit(action: string, role: string, email: string, details: string, extra: Row = {}) {
   try {
-    await getPool().query(
+    await poolQuery(
       "INSERT INTO audit_logs (id, action, user_role, user_email, details, customer_id) VALUES (?,?,?,?,?,?)",
       [uid("log"), action, role, email, details, extra.customer_id || null],
     );
@@ -45,8 +45,7 @@ export async function assertRefereeChangeAllowed(
   customerId: string,
   nextRefereeNumber: unknown,
 ): Promise<string | null> {
-  const pool = getPool();
-  const [custRows]: any = await pool.query(
+  const [custRows]: any = await poolQuery(
     "SELECT id, qr_code, referee_number FROM customers WHERE id = ? LIMIT 1",
     [customerId],
   );
@@ -61,7 +60,7 @@ export async function assertRefereeChangeAllowed(
     return "A member cannot refer themselves.";
   }
 
-  const [rwRows]: any = await pool.query(
+  const [rwRows]: any = await poolQuery(
     "SELECT status FROM referral_rewards WHERE referee_id = ? AND status IN ('earned', 'paid') LIMIT 1",
     [customerId],
   );
@@ -77,8 +76,7 @@ export async function assertRefereeChangeAllowed(
 // Idempotent: creates the reward for every referred member who has paid and
 // has no reward row yet. Safe to call after any customer write.
 export async function settleAllPendingReferrals(): Promise<number> {
-  const pool = getPool();
-  const [due]: any = await pool.query(
+  const [due]: any = await poolQuery(
     `SELECT c.id, c.name, c.qr_code, c.referee_number FROM customers c
       WHERE c.subscription_status = 'paid' AND c.referee_number IS NOT NULL AND TRIM(c.referee_number) <> ''
         AND NOT EXISTS (SELECT 1 FROM referral_rewards r WHERE r.referee_id = c.id)`,
@@ -88,10 +86,10 @@ export async function settleAllPendingReferrals(): Promise<number> {
   let created = 0;
   for (const c of due as Row[]) {
     const code = String(c.referee_number).trim().toUpperCase();
-    const [refs]: any = await pool.query("SELECT id, name FROM customers WHERE UPPER(qr_code) = ? LIMIT 1", [code]);
+    const [refs]: any = await poolQuery("SELECT id, name FROM customers WHERE UPPER(qr_code) = ? LIMIT 1", [code]);
     const referrer = refs[0];
     if (!referrer || referrer.id === c.id) continue; // unknown referrer / self-referral
-    const [res]: any = await pool.query(
+    const [res]: any = await poolQuery(
       `INSERT IGNORE INTO referral_rewards
          (id, referrer_id, referee_id, referee_name, referee_qr_code, credits, credit_value_rwf, status, earned_at)
        VALUES (?,?,?,?,?,?,?, 'earned', CURRENT_TIMESTAMP(3))`,
@@ -170,22 +168,21 @@ type Ledger = {
 };
 
 async function buildLedgers(opts?: { code?: string; from?: unknown; to?: unknown }) {
-  const pool = getPool();
   const settings = await getSettings();
   const bounds = parseDateBounds(opts?.from, opts?.to);
 
-  const [customers]: any = await pool.query(
+  const [customers]: any = await poolQuery(
     "SELECT id, name, phone, qr_code, referee_number, subscription_status, created_at FROM customers",
   );
   const byCode = new Map<string, Row>();
   const byId = new Map<string, Row>();
   for (const c of customers as Row[]) { byCode.set(String(c.qr_code).toUpperCase(), c); byId.set(c.id, c); }
-  const [rewards]: any = await pool.query("SELECT * FROM referral_rewards ORDER BY earned_at ASC, id ASC");
+  const [rewards]: any = await poolQuery("SELECT * FROM referral_rewards ORDER BY earned_at ASC, id ASC");
   const rewardByReferee = new Map<string, Row>();
   for (const r of rewards as Row[]) {
     if (r.referee_id) rewardByReferee.set(r.referee_id, r);
   }
-  const [payouts]: any = await pool.query("SELECT * FROM referral_payouts ORDER BY created_at DESC");
+  const [payouts]: any = await poolQuery("SELECT * FROM referral_payouts ORDER BY created_at DESC");
 
   const ledgers = new Map<string, Ledger>();
   const get = (code: string): Ledger => {
@@ -454,7 +451,7 @@ export function registerReferralRoutes(app: Express) {
       const code = String(req.body?.qr_code || "").trim().toUpperCase();
       const pin = String(req.body?.pin || "").trim();
       if (!code || !pin) { res.status(400).json({ error: "Card ID and PIN are required." }); return; }
-      const [rows]: any = await getPool().query(
+      const [rows]: any = await poolQuery(
         "SELECT id, name, qr_code, activation_pin FROM customers WHERE UPPER(qr_code) = ? LIMIT 1", [code]);
       const me = rows[0];
       if (!me || !me.activation_pin || String(me.activation_pin) !== pin) {
@@ -566,8 +563,7 @@ export function registerReferralRoutes(app: Express) {
     if (!requireStaff(req, res)) return;
     try {
       const customerId = req.params.customerId;
-      const pool = getPool();
-      const [rows]: any = await pool.query(
+          const [rows]: any = await poolQuery(
         "SELECT id, name, qr_code, card_status, subscription_status, valid_until FROM customers WHERE id = ? LIMIT 1",
         [customerId],
       );
@@ -576,7 +572,7 @@ export function registerReferralRoutes(app: Express) {
       if (cust.subscription_status !== "paid") {
         const oneYear = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
         const nextValidUntil = cust.card_status === "active" && cust.valid_until ? cust.valid_until : oneYear;
-        await pool.query(
+        await poolQuery(
           "UPDATE customers SET subscription_status = 'paid', card_status = 'active', valid_until = ? WHERE id = ?",
           [nextValidUntil, customerId],
         );
@@ -652,7 +648,7 @@ export function registerReferralRoutes(app: Express) {
   app.post("/api/db/referrals/:id/void", async (req, res) => {
     if (!requireStaff(req, res)) return;
     try {
-      const [r]: any = await getPool().query(
+      const [r]: any = await poolQuery(
         "UPDATE referral_rewards SET status = 'void' WHERE id = ? AND status = 'earned'", [req.params.id]);
       if (!r.affectedRows) { res.status(400).json({ error: "Only earned (unpaid) rewards can be voided." }); return; }
       const actor = staffActor(req);
@@ -670,7 +666,7 @@ export function registerReferralRoutes(app: Express) {
       res.status(400).json({ error: "Credit value and credits per referral must be positive whole numbers." }); return;
     }
     try {
-      await getPool().query(
+      await poolQuery(
         "UPDATE customization SET credit_value_rwf = ?, credits_per_referral = ? WHERE id = 'global-config'", [value, per]);
       const actor = staffActor(req);
       await audit(

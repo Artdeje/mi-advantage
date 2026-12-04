@@ -4,21 +4,24 @@ import "dotenv/config";
 import fs from "fs";
 import path from "path";
 import mysql from "mysql2/promise";
+import { getDbConfig } from "../server/db";
 
 async function main() {
-  const { MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE } = process.env;
-  if (!MYSQL_HOST || !MYSQL_USER || !MYSQL_DATABASE) {
-    throw new Error("Set MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE in .env");
+  const cfg = getDbConfig();
+  if (!cfg.host || !cfg.user || !cfg.database) {
+    throw new Error("Set MYSQL_HOST (or DB_HOST), MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE in .env");
   }
-  console.log(`MySQL: ${MYSQL_HOST}:${MYSQL_PORT || 3306}/${MYSQL_DATABASE} as ${MYSQL_USER}`);
+  const MYSQL_DATABASE = cfg.database;
+  console.log(`MySQL: ${cfg.host}:${cfg.port}/${cfg.database} as ${cfg.user} (tls: ${cfg.ssl ? "on" : "off"})`);
   const conn = await mysql.createConnection({
-    host: MYSQL_HOST,
-    port: Number(MYSQL_PORT || 3306),
-    user: MYSQL_USER,
-    password: MYSQL_PASSWORD || "",
-    database: MYSQL_DATABASE,
+    host: cfg.host,
+    port: cfg.port,
+    user: cfg.user,
+    password: cfg.password,
+    database: cfg.database,
     charset: "utf8mb4",
     connectTimeout: 15000,
+    ...(cfg.ssl ? { ssl: { rejectUnauthorized: false } } : {}),
   });
   try {
     const raw = fs.readFileSync(path.join(process.cwd(), "mysql-schema.sql"), "utf-8");

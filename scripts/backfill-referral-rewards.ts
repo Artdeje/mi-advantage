@@ -5,14 +5,17 @@
 //   referred member NOT paid                                -> nothing (earns on first payment)
 import "dotenv/config";
 import mysql from "mysql2/promise";
+import { getDbConfig } from "../server/db";
 
 const DRY = process.argv.includes("--dry-run");
 const id = (p: string) => `${p}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 
 async function main() {
+  const cfg = getDbConfig();
   const conn = await mysql.createConnection({
-    host: process.env.MYSQL_HOST, port: Number(process.env.MYSQL_PORT || 3306), user: process.env.MYSQL_USER,
-    password: process.env.MYSQL_PASSWORD || "", database: process.env.MYSQL_DATABASE, charset: "utf8mb4", timezone: "Z",
+    host: cfg.host, port: cfg.port, user: cfg.user,
+    password: cfg.password, database: cfg.database, charset: "utf8mb4", timezone: "Z",
+    ...(cfg.ssl ? { ssl: { rejectUnauthorized: false } } : {}),
   });
   await conn.query("SET time_zone = '+00:00'");
   const [[s]]: any = await conn.query("SELECT credit_value_rwf v, credits_per_referral p FROM customization WHERE id='global-config'");

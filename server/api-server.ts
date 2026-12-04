@@ -7,6 +7,8 @@ import fs from "fs";
 import zlib from "zlib";
 import {
   getDb,
+  getDbConfig,
+  poolQuery,
   sendDbError,
   dbErrorMessage,
   coerceNumerics,
@@ -686,21 +688,28 @@ app.post("/api/db/auth/activate-subscription", async (req, res) => {
 app.get("/api/db/test", async (_req, res) => {
   try {
     const db = getDb();
+    const cfg = getDbConfig();
     const tableStatus: Record<string, boolean> = {};
     for (const t of ALLOWED_TABLES) {
       const { error } = await db.from(t).select("id", { head: true, count: "exact" });
       tableStatus[t] = !error;
     }
-    res.json({ ok: true, tables: tableStatus });
+    for (const t of ["referral_rewards", "referral_payouts"]) {
+      try {
+        await poolQuery(`SELECT 1 FROM \`${t}\` LIMIT 1`);
+        tableStatus[t] = true;
+      } catch {
+        tableStatus[t] = false;
+      }
+    }
+    res.json({
+      ok: Object.values(tableStatus).every(Boolean),
+      db: { host: cfg.host, port: cfg.port, database: cfg.database, ssl: cfg.ssl },
+      tables: tableStatus,
+    });
   } catch (err: any) {
     sendDbError(res, err);
   }
-});
-
-// Lightweight session check for the client boot path. The auth middleware
-// above already verified the Bearer token; no DB round-trip needed.
-app.get("/api/db/auth/validate", (_req, res) => {
-  res.json({ valid: true });
 });
 
 // Lightweight session check for the client boot path. The auth middleware
@@ -1306,8 +1315,9 @@ process.on("uncaughtException", (err: any) => {
 // it regardless of IPv4/IPv6 defaults.
 const PORT = Number(process.env.PORT || process.env.API_SERVER_PORT || 3002);
 const server = app.listen(PORT, "0.0.0.0", async () => {
+  const cfg = getDbConfig();
   console.log(`Mi Advantage API server running on http://localhost:${PORT}`);
-  console.log(`DB: MySQL ${process.env.MYSQL_HOST || "(not configured)"}/${process.env.MYSQL_DATABASE || ""}`);
+  console.log(`DB: MySQL ${cfg.host || "(not configured)"}:${cfg.port}/${cfg.database || ""} (tls: ${cfg.ssl ? "on" : "off"})`);
   console.log(`Auth: token-based sessions (${SESSION_TTL / 3600000}h TTL)`);
   // Startup connectivity probe: warn clearly if MySQL is down, but STAY UP
   // so the frontend receives JSON 503s instead of proxy ECONNRESET.

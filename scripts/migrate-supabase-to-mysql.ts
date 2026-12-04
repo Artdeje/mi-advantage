@@ -11,7 +11,7 @@
 // ============================================================
 import "dotenv/config";
 import mysql from "mysql2/promise";
-import { toSqlValue } from "../server/db";
+import { getDbConfig, toSqlValue } from "../server/db";
 
 const TABLES = ["admins", "shops", "customers", "products", "sales", "audit_logs", "customization"];  // verification_codes are short-lived one-time codes, not migrated
 const PAGE = 1000;
@@ -36,10 +36,12 @@ async function fetchAll(table: string): Promise<any[]> {
 
 async function main() {
   if (!SB_URL || !SB_KEY) throw new Error("Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY");
-  const { MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE } = process.env;
+  const cfg = getDbConfig();
+  const MYSQL_DATABASE = cfg.database;
   const conn = await mysql.createConnection({
-    host: MYSQL_HOST, port: Number(MYSQL_PORT || 3306), user: MYSQL_USER,
-    password: MYSQL_PASSWORD || "", database: MYSQL_DATABASE, charset: "utf8mb4", timezone: "Z",
+    host: cfg.host, port: cfg.port, user: cfg.user,
+    password: cfg.password, database: cfg.database, charset: "utf8mb4", timezone: "Z",
+    ...(cfg.ssl ? { ssl: { rejectUnauthorized: false } } : {}),
   });
   await conn.query("SET time_zone = '+00:00'");
   await conn.query("SET FOREIGN_KEY_CHECKS = 0");

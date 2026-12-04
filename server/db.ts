@@ -1,47 +1,146 @@
 // ============================================================
-// MySQL data layer (Hostinger). The API server is the ONLY reader/writer;
-// the browser never talks to the database.
+// MySQL / MariaDB data layer (Hostinger). The API server is the ONLY
+// reader/writer; the browser never talks to the database.
 //
-// Env (server only):
-//   MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE
+// Env (server only — accepts MYSQL_*, DB_*, or DATABASE_URL / MYSQL_URL):
+//   MYSQL_HOST / DB_HOST          (e.g. srv939.hstgr.io)
+//   MYSQL_PORT / DB_PORT          (default 3306)
+//   MYSQL_USER / DB_USER / DB_USERNAME
+//   MYSQL_PASSWORD / DB_PASSWORD / DB_PASS
+//   MYSQL_DATABASE / DB_DATABASE / DB_NAME
+//   MYSQL_SSL                     ("false" to disable TLS; auto-enabled for *.hstgr.io)
+//
+// Tuned for Hostinger MariaDB:
+//   - Raises SESSION wait_timeout to 300s (Hostinger default is 20s) to avoid
+//     dropped pooled connections and stay well under MAX_CONNECTIONS_PER_HOUR.
+//   - Automatically retries once on transient connection drops.
 //
 // getDb().from(table) exposes a small chainable builder (select / insert /
 // update / upsert / delete + eq / in / ilike / order / range ...) that returns
 // `{ data, error }`, so server/api-server.ts keeps the same JSON contract.
 // ============================================================
+import dotenv from "dotenv";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 import mysql from "mysql2/promise";
 
-const DB_HOST = () => process.env.MYSQL_HOST || "";
-const DB_NAME = () => process.env.MYSQL_DATABASE || "";
+// Ensure .env is loaded even when launched from a different working directory.
+(() => {
+  const candidates = [path.resolve(process.cwd(), ".env")];
+  try {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    candidates.push(path.resolve(dir, "..", ".env"));
+  } catch { /* ignore */ }
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      dotenv.config({ path: p });
+      break;
+    }
+  }
+})();
+
+export interface DbConfig {
+  host: string;
+  port: number;
+  user: string;
+  password: string;
+  database: string;
+  ssl: boolean;
+}
+
+function cleanEnv(v?: string): string {
+  return (v || "").trim().replace(/^["']|["']$/g, "");
+}
+
+function isLocalHost(h: string): boolean {
+  const s = h.toLowerCase();
+  return s === "localhost" || s === "127.0.0.1" || s === "::1";
+}
+
+export function getDbConfig(): DbConfig {
+  const rawUrl = cleanEnv(process.env.DATABASE_URL || process.env.MYSQL_URL);
+  if (rawUrl && /^mysql2?:\/\//i.test(rawUrl)) {
+    try {
+      const u = new URL(rawUrl);
+      const host = u.hostname;
+      const sslPref = cleanEnv(process.env.MYSQL_SSL).toLowerCase();
+      const ssl =
+        sslPref === "false" || sslPref === "0"
+          ? false
+          : sslPref === "true" || sslPref === "1" || /\.hstgr\.io$/i.test(host);
+      return {
+        host,
+        port: Number(u.port || 3306),
+        user: decodeURIComponent(u.username || ""),
+        password: decodeURIComponent(u.password || ""),
+        database: decodeURIComponent((u.pathname || "").replace(/^\//, "")),
+        ssl,
+      };
+    } catch { /* fall back to discrete env vars */ }
+  }
+
+  const mysqlHost = cleanEnv(process.env.MYSQL_HOST);
+  const dbHost = cleanEnv(process.env.DB_HOST);
+  // If an old local XAMPP .env left MYSQL_HOST=localhost while DB_HOST points
+  // to Hostinger, prefer the remote DB_HOST automatically.
+  const host =
+    mysqlHost && (!isLocalHost(mysqlHost) || !dbHost) ? mysqlHost : dbHost || mysqlHost;
+  const port = Number(cleanEnv(process.env.MYSQL_PORT || process.env.DB_PORT) || 3306);
+  const user = cleanEnv(process.env.MYSQL_USER || process.env.DB_USER || process.env.DB_USERNAME);
+  const password = cleanEnv(process.env.MYSQL_PASSWORD || process.env.DB_PASSWORD || process.env.DB_PASS);
+  const database = cleanEnv(process.env.MYSQL_DATABASE || process.env.DB_DATABASE || process.env.DB_NAME);
+  const sslPref = cleanEnv(process.env.MYSQL_SSL).toLowerCase();
+  const ssl =
+    sslPref === "false" || sslPref === "0"
+      ? false
+      : sslPref === "true" || sslPref === "1" || /\.hstgr\.io$/i.test(host);
+
+  return { host, port, user, password, database, ssl };
+}
 
 export function isDbConfigured(): boolean {
-  return Boolean(DB_HOST() && DB_NAME() && process.env.MYSQL_USER);
+  const cfg = getDbConfig();
+  return Boolean(cfg.host && cfg.database && cfg.user);
 }
 
 let _pool: mysql.Pool | null = null;
+let _poolKey = "";
 
 export function getPool(): mysql.Pool {
-  if (!isDbConfigured()) {
+  const cfg = getDbConfig();
+  if (!cfg.host || !cfg.database || !cfg.user) {
     throw Object.assign(
       new Error(
-        "MySQL is not configured. Set MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD and " +
-          "MYSQL_DATABASE in .env (local) or the host's environment variables (production).",
+        "MySQL is not configured. Set MYSQL_HOST (e.g. srv939.hstgr.io), MYSQL_USER, " +
+          "MYSQL_PASSWORD, and MYSQL_DATABASE in .env or your host's environment variables.",
       ),
       { code: "DB_NOT_CONFIGURED" },
     );
   }
-  if (!_pool) {
+  const key = `${cfg.host}:${cfg.port}/${cfg.database}@${cfg.user}:${cfg.ssl ? "tls" : "plain"}`;
+  if (!_pool || _poolKey !== key) {
+    if (_pool) {
+      void _pool.end().catch(() => {});
+    }
+    _poolKey = key;
     _pool = mysql.createPool({
-      host: DB_HOST(),
-      port: Number(process.env.MYSQL_PORT || 3306),
-      user: process.env.MYSQL_USER,
-      password: process.env.MYSQL_PASSWORD || "",
-      database: DB_NAME(),
+      host: cfg.host,
+      port: cfg.port,
+      user: cfg.user,
+      password: cfg.password,
+      database: cfg.database,
       charset: "utf8mb4",
-      connectionLimit: 10,
+      connectionLimit: Number(process.env.MYSQL_POOL_LIMIT || 5),
+      maxIdle: 2,
+      idleTimeout: 120000,
+      waitForConnections: true,
+      queueLimit: 0,
       connectTimeout: 15000,
       enableKeepAlive: true,
+      keepAliveInitialDelay: 10000,
       timezone: "Z",
+      ...(cfg.ssl ? { ssl: { rejectUnauthorized: false } } : {}),
       // Keep the JSON contract of the previous Postgres layer:
       //  - TINYINT(1) -> boolean, DECIMAL -> number, DATE -> "YYYY-MM-DD".
       typeCast(field: any, next: () => any) {
@@ -58,10 +157,44 @@ export function getPool(): mysql.Pool {
       },
     });
     _pool.on("connection", (conn: any) => {
-      conn.query("SET time_zone = '+00:00'");
+      // Raise session timeouts from Hostinger's 20s default so idle pool
+      // connections stay healthy without burning MAX_CONNECTIONS_PER_HOUR.
+      conn.query(
+        "SET time_zone = '+00:00', SESSION wait_timeout = 300, SESSION interactive_timeout = 300",
+        () => { /* best-effort */ },
+      );
     });
   }
   return _pool;
+}
+
+const TRANSIENT_CODES = new Set([
+  "PROTOCOL_CONNECTION_LOST",
+  "ECONNRESET",
+  "EPIPE",
+  "ETIMEDOUT",
+  "PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR",
+]);
+
+export function isTransientDisconnectError(err: any): boolean {
+  const code = String(err?.code || "");
+  const msg = String(err?.message || "");
+  return (
+    TRANSIENT_CODES.has(code) ||
+    /Connection lost|server has gone away|closed state|ECONNRESET|EPIPE/i.test(msg)
+  );
+}
+
+// Run a pooled query with a single automatic retry if Hostinger closed a stale idle socket.
+export async function poolQuery<T = any>(sql: string, params?: any): Promise<T> {
+  try {
+    return (await getPool().query(sql, params)) as T;
+  } catch (err: any) {
+    if (isTransientDisconnectError(err)) {
+      return (await getPool().query(sql, params)) as T;
+    }
+    throw err;
+  }
 }
 
 // ---------- error helpers ----------
@@ -73,21 +206,29 @@ export function isDbConnectionError(err: any): boolean {
     [
       "ENOTFOUND", "ECONNREFUSED", "ETIMEDOUT", "EHOSTUNREACH", "ECONNRESET",
       "PROTOCOL_CONNECTION_LOST", "ER_ACCESS_DENIED_ERROR", "ER_DBACCESS_DENIED_ERROR",
-      "ER_HOST_NOT_PRIVILEGED", "ER_BAD_DB_ERROR",
-    ].includes(code) || /ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|getaddrinfo|Access denied/i.test(msg)
+      "ER_HOST_NOT_PRIVILEGED", "ER_BAD_DB_ERROR", "ER_USER_LIMIT_REACHED",
+      "ER_TOO_MANY_USER_CONNECTIONS",
+    ].includes(code) || /ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|getaddrinfo|Access denied|max_connections_per_hour/i.test(msg)
   );
 }
 
 export function dbErrorMessage(err: any): string {
+  const cfg = getDbConfig();
   if (!isDbConfigured() || err?.code === "DB_NOT_CONFIGURED") {
     return (
-      "MySQL is not configured. Set MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD and " +
-      "MYSQL_DATABASE in .env (local) or the host's environment variables (production)."
+      "MySQL is not configured. Set MYSQL_HOST (e.g. srv939.hstgr.io), MYSQL_USER, " +
+      "MYSQL_PASSWORD, and MYSQL_DATABASE in .env (local) or your host's environment variables (production)."
     );
   }
   if (isDbConnectionError(err)) {
+    if (isLocalHost(cfg.host) && err?.code === "ECONNREFUSED") {
+      return (
+        `Cannot connect to MySQL at ${cfg.host} (ECONNREFUSED). ` +
+        "MYSQL_HOST is still pointing to localhost — update .env or your host's environment variables to your Hostinger host (e.g. srv939.hstgr.io)."
+      );
+    }
     return (
-      `Cannot connect to MySQL at ${DB_HOST()} (${err?.code || "error"}). Verify the credentials and ` +
+      `Cannot connect to MySQL at ${cfg.host}:${cfg.port} (${err?.code || "error"}). Verify the credentials and ` +
       "that this server's IP is allowed under Hostinger → Databases → Remote MySQL."
     );
   }
@@ -251,15 +392,14 @@ class QueryBuilder implements PromiseLike<Result> {
   }
 
   private async run(): Promise<Result> {
-    const pool = getPool();
     const t = q(this.table);
     switch (this.op) {
       case "select": {
         if (this.head) {
-          const [r]: any = await pool.query(`SELECT COUNT(*) AS c FROM ${t}${this.whereSql()}`, this.params);
+          const [r]: any = await poolQuery(`SELECT COUNT(*) AS c FROM ${t}${this.whereSql()}`, this.params);
           return { data: null, error: null, count: Number(r[0].c) };
         }
-        const [rows]: any = await pool.query(`SELECT ${this.cols} FROM ${t}${this.whereSql()}${this.tail()}`, this.params);
+        const [rows]: any = await poolQuery(`SELECT ${this.cols} FROM ${t}${this.whereSql()}${this.tail()}`, this.params);
         return this.shape(rows);
       }
       case "insert":
@@ -273,11 +413,11 @@ class QueryBuilder implements PromiseLike<Result> {
           sql += " ON DUPLICATE KEY UPDATE " + keys.filter((k) => k !== "id").map((k) => `${q(k)} = VALUES(${q(k)})`).join(", ");
           if (keys.length === 1 && keys[0] === "id") sql = sql.replace(/ ON DUPLICATE KEY UPDATE $/, " ON DUPLICATE KEY UPDATE `id` = `id`");
         }
-        await pool.query(sql, [values]);
+        await poolQuery(sql, [values]);
         if (this.returning) {
           const ids = this.payload.map((r) => r.id).filter(Boolean);
           if (ids.length) {
-            const [rows]: any = await pool.query(`SELECT * FROM ${t} WHERE \`id\` IN (?)`, [ids]);
+            const [rows]: any = await poolQuery(`SELECT * FROM ${t} WHERE \`id\` IN (?)`, [ids]);
             return this.shape(rows);
           }
         }
@@ -289,21 +429,21 @@ class QueryBuilder implements PromiseLike<Result> {
         if (keys.length === 0) return { data: null, error: null };
         let ids: any[] = [];
         if (this.returning) {
-          const [r]: any = await pool.query(`SELECT \`id\` FROM ${t}${this.whereSql()}`, this.params);
+          const [r]: any = await poolQuery(`SELECT \`id\` FROM ${t}${this.whereSql()}`, this.params);
           ids = r.map((x: any) => x.id);
         }
         const set = keys.map((k) => `${q(k)} = ?`).join(", ");
-        await pool.query(`UPDATE ${t} SET ${set}${this.whereSql()}`, [...keys.map((k) => toSqlValue(data[k])), ...this.params]);
+        await poolQuery(`UPDATE ${t} SET ${set}${this.whereSql()}`, [...keys.map((k) => toSqlValue(data[k])), ...this.params]);
         if (this.returning) {
           if (!ids.length) return this.shape([]);
-          const [rows]: any = await pool.query(`SELECT * FROM ${t} WHERE \`id\` IN (?)`, [ids]);
+          const [rows]: any = await poolQuery(`SELECT * FROM ${t} WHERE \`id\` IN (?)`, [ids]);
           return this.shape(rows);
         }
         return { data: null, error: null };
       }
       case "delete": {
         if (!this.wheres.length) throw new Error("Refusing DELETE without a filter");
-        await pool.query(`DELETE FROM ${t}${this.whereSql()}`, this.params);
+        await poolQuery(`DELETE FROM ${t}${this.whereSql()}`, this.params);
         return { data: null, error: null };
       }
     }
