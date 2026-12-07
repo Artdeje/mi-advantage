@@ -76,11 +76,15 @@ interface Payout {
 
 interface PawapayStatus {
   configured: boolean;
+  payoutsReady?: boolean;
+  depositsReady?: boolean;
   enabled?: boolean;
   hasSavedToken?: boolean;
   env: "sandbox" | "live";
   source?: "database" | "env" | "none";
-  providers: { provider: string; displayName: string; status: string }[];
+  enabledOps?: string[];
+  providers: { provider: string; displayName: string; status: string; minAmount?: number; maxAmount?: number }[];
+  rwaBalance?: string | null;
   balances: { country: string; currency: string; balance: string }[];
   error?: string;
 }
@@ -384,10 +388,16 @@ export default function ReferralsPanel({
     }
   };
 
+  const payoutsReady = Boolean(
+    pawapay?.configured &&
+      !pawapay?.error &&
+      (pawapay.payoutsReady !== undefined ? pawapay.payoutsReady : (pawapay.providers?.length ?? 0) > 0),
+  );
+
   const openPayoutModal = (l: Ledger) => {
     setPayoutTarget(l);
     setPayoutCredits(String(l.balance_credits));
-    setPayoutMethod(pawapay?.configured ? "pawapay" : "cash");
+    setPayoutMethod(payoutsReady ? "pawapay" : "cash");
     setPayoutRef("");
     setPayoutNote("");
     setPayoutError("");
@@ -674,19 +684,33 @@ export default function ReferralsPanel({
                   className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[10px] font-bold ${
                     !pawapay.configured
                       ? "bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700"
-                      : pawapay.env === "live"
-                        ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800"
-                        : "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900"
+                      : !payoutsReady
+                        ? "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900"
+                        : pawapay.env === "live"
+                          ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800"
+                          : "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900"
                   }`}
                 >
-                  <span className={`w-1.5 h-1.5 rounded-full ${!pawapay.configured ? "bg-slate-400" : pawapay.env === "live" ? "bg-emerald-500" : "bg-amber-500"}`} />
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      !pawapay.configured
+                        ? "bg-slate-400"
+                        : !payoutsReady
+                          ? "bg-amber-500"
+                          : pawapay.env === "live"
+                            ? "bg-emerald-500"
+                            : "bg-amber-500"
+                    }`}
+                  />
                   {!pawapay.configured
                     ? pawapay.enabled === false && pawapay.hasSavedToken
-                      ? "PawaPay paused — manual payouts only"
+                      ? "PawaPay payouts paused — manual payouts only"
                       : "PawaPay not connected — manual payouts only"
-                    : pawapay.env === "live"
-                      ? "PawaPay LIVE"
-                      : "PawaPay SANDBOX (test money)"}
+                    : !payoutsReady
+                      ? `PawaPay ${pawapay.env.toUpperCase()} · ${pawapay.depositsReady ? "Deposits active — Payouts not enabled yet" : "Payouts not enabled on account"}`
+                      : pawapay.env === "live"
+                        ? "PawaPay LIVE"
+                        : "PawaPay SANDBOX (test money)"}
                   {pawapay.configured && pawapay.balances.some((b) => b.currency === "RWF") &&
                     ` · Wallet ${pawapay.balances
                       .filter((b) => b.currency === "RWF")
@@ -1077,7 +1101,7 @@ export default function ReferralsPanel({
                         }}
                         className="ml-auto md:ml-0 shrink-0 px-3 py-2 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40"
                       >
-                        {pawapay?.configured ? "Pay Out" : "Record Payout"}
+                        {payoutsReady ? "Pay Out" : "Record Payout"}
                       </button>
                       <span className="text-slate-400">
                         {isOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
@@ -1534,8 +1558,12 @@ export default function ReferralsPanel({
                   onChange={(e) => setPayoutMethod(e.target.value)}
                   className="block mt-1 w-full px-3 py-2 border border-slate-300 dark:border-slate-700 dark:bg-slate-950 rounded-lg text-sm"
                 >
-                  <option value="pawapay" disabled={!pawapay?.configured}>
-                    {pawapay?.configured ? "PawaPay Mobile Money (send now)" : "PawaPay (not connected)"}
+                  <option value="pawapay" disabled={!payoutsReady}>
+                    {payoutsReady
+                      ? "PawaPay Mobile Money (send now)"
+                      : pawapay?.configured
+                        ? "PawaPay (payouts not enabled on account)"
+                        : "PawaPay (not connected)"}
                   </option>
                   <optgroup label="Record a manual payment">
                     <option value="cash">Cash</option>
@@ -1547,23 +1575,29 @@ export default function ReferralsPanel({
               </label>
             </div>
 
-            {!pawapay?.configured && canEditSettings && onOpenPaymentSettings && (
-              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2">
+            {!payoutsReady && (
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300 bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-lg px-3 py-2">
                 <span>
-                  {pawapay?.enabled === false && pawapay?.hasSavedToken
-                    ? "PawaPay payouts are paused."
-                    : "Add your PawaPay API token to pay directly to MoMo/Airtel."}
+                  {pawapay?.configured
+                    ? pawapay.error
+                      ? pawapay.error
+                      : `Rwanda Payouts aren't activated on your PawaPay ${pawapay.env.toUpperCase()} account yet (record a manual payout for now).`
+                    : pawapay?.enabled === false && pawapay?.hasSavedToken
+                      ? "PawaPay payouts are paused."
+                      : "Add your PawaPay API token to pay directly to MoMo/Airtel."}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPayoutTarget(null);
-                    onOpenPaymentSettings();
-                  }}
-                  className="shrink-0 font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                >
-                  Open Settings →
-                </button>
+                {canEditSettings && onOpenPaymentSettings && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPayoutTarget(null);
+                      onOpenPaymentSettings();
+                    }}
+                    className="shrink-0 font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    Open Settings →
+                  </button>
+                )}
               </div>
             )}
 
@@ -1634,13 +1668,7 @@ export default function ReferralsPanel({
                     className="block mt-1 w-full px-3 py-2 border border-slate-300 dark:border-slate-700 dark:bg-slate-950 rounded-lg text-sm font-normal"
                   >
                     <option value="">Auto-detect from the number</option>
-                    {(pawapay?.providers?.length
-                      ? pawapay.providers
-                      : [
-                          { provider: "MTN_MOMO_RWA", displayName: "MTN MoMo", status: "OPERATIONAL" },
-                          { provider: "AIRTEL_RWA", displayName: "Airtel Money", status: "OPERATIONAL" },
-                        ]
-                    ).map((pr) => (
+                    {(pawapay?.providers || []).map((pr) => (
                       <option key={pr.provider} value={pr.provider} disabled={pr.status === "CLOSED"}>
                         {pr.displayName}
                         {pr.status === "DELAYED" ? " (delayed)" : pr.status === "CLOSED" ? " (unavailable)" : ""}

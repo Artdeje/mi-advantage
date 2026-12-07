@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import MemberReferralEarnings, { MemberReferralLookup } from "./MemberReferralEarnings";
 import { useSearchParams } from 'react-router-dom';
 import { db, buildCardUrl } from '../lib/supabase';
@@ -27,11 +27,12 @@ import {
   BadgeCheck,
   Clock,
   Shield,
+  RefreshCw,
 } from './AdminIcons';
 import ThemeToggle from './ThemeToggle';
 
-// Public join URL (works with the app's HashRouter). Printed on the common
-// counter QR so shoppers can self-register without any login.
+// Public join URL. Printed on the common counter QR so shoppers can
+// self-register without any login.
 export function buildJoinUrl(ref?: string): string {
   const base = `${window.location.origin}/join`;
   return ref ? `${base}?ref=${encodeURIComponent(ref)}` : base;
@@ -39,13 +40,71 @@ export function buildJoinUrl(ref?: string): string {
 
 const PAY_PROVIDERS = ['MTN MoMo', 'Airtel Money'];
 
+interface DepositProviderInfo {
+  provider: string;
+  displayName: string;
+  status: string;
+  minAmount?: number;
+  maxAmount?: number;
+  ussdCode?: string;
+}
+
+interface DepositConfig {
+  enabled: boolean;
+  env: 'sandbox' | 'live';
+  amount_rwf: number;
+  providers: DepositProviderInfo[];
+}
+
+interface ActiveDeposit {
+  deposit_id: string;
+  status: 'processing' | 'completed' | 'failed';
+  provider_status?: string;
+  amount_rwf: number;
+  phone: string;
+  provider: string;
+  provider_name?: string;
+  ussd_code?: string;
+  provider_txn_id?: string;
+  failure_reason?: string;
+  message?: string;
+}
+
+function guessRwandaProvider(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  const local = digits.startsWith('250')
+    ? digits.slice(3)
+    : digits.startsWith('0')
+      ? digits.slice(1)
+      : digits;
+  if (local.startsWith('78') || local.startsWith('79')) return 'MTN_MOMO_RWA';
+  if (local.startsWith('72') || local.startsWith('73')) return 'AIRTEL_RWA';
+  return '';
+}
+
+function providerLabel(code: string): string {
+  if (code === 'MTN_MOMO_RWA') return 'MTN MoMo';
+  if (code === 'AIRTEL_RWA') return 'Airtel Money';
+  return code.replace(/_RWA$/, '').replace(/_/g, ' ');
+}
+
+function defaultUssd(code: string): string {
+  if (code === 'MTN_MOMO_RWA') return '*182*7*1#';
+  if (code === 'AIRTEL_RWA') return '*182*5*6*1#';
+  return '';
+}
+
 export default function SelfRegistrationPage() {
   const [searchParams] = useSearchParams();
   const initialRef = (searchParams.get('ref') || '').trim().toUpperCase();
+  const apiBase = import.meta.env.VITE_API_URL || '';
 
   const [shops, setShops] = useState<Shop[]>([]);
   const [loadingShops, setLoadingShops] = useState(true);
   const [detailShop, setDetailShop] = useState<Shop | null>(null);
+
+  // Instant PawaPay Deposit availability (loaded from server)
+  const [depositCfg, setDepositCfg] = useState<DepositConfig | null>(null);
 
   // Registration form (deliberately NO email field; all members are general)
   const [name, setName] = useState('');
@@ -53,17 +112,38 @@ export default function SelfRegistrationPage() {
   const [activationPin, setActivationPin] = useState('');
   const [referee, setReferee] = useState(initialRef);
   const [refereeName, setRefereeName] = useState<string | null>(null);
+  const [payOnRegister, setPayOnRegister] = useState(true);
+  const [regPayPhone, setRegPayPhone] = useState('');
+  const [regPayProvider, setRegPayProvider] = useState('');
+  const [useDifferentPayPhone, setUseDifferentPayPhone] = useState(false);
   const [formMsg, setFormMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  // Issued card + subscription payment
+  // Issued card + subscription payment (instant PawaPay OR manual Tx fallback)
   const [customer, setCustomer] = useState<Customer | null>(null);
+  const [payMode, setPayMode] = useState<'instant' | 'manual'>('instant');
+  const [depositPhone, setDepositPhone] = useState('');
+  const [depositProvider, setDepositProvider] = useState('');
+  const [depositBusy, setDepositBusy] = useState(false);
+  const [depositError, setDepositError] = useState('');
+  const [activeDeposit, setActiveDeposit] = useState<ActiveDeposit | null>(null);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+
+  // Manual fallback state
   const [provider, setProvider] = useState(PAY_PROVIDERS[0]);
   const [senderPhone, setSenderPhone] = useState('');
   const [txCode, setTxCode] = useState('');
   const [payMsg, setPayMsg] = useState('');
   const [paying, setPaying] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  // Existing unpaid card lookup ("Pay for an existing card")
+  const [existingOpen, setExistingOpen] = useState(false);
+  const [existingCode, setExistingCode] = useState('');
+  const [existingPin, setExistingPin] = useState('');
+  const [existingPhone, setExistingPhone] = useState('');
+  const [existingMsg, setExistingMsg] = useState('');
+  const [existingBusy, setExistingBusy] = useState(false);
 
   // Card branding + which face of the card is on screen
   const [customization, setCustomization] = useState<Customization | null>(null);
@@ -78,6 +158,18 @@ export default function SelfRegistrationPage() {
   useEffect(() => {
     db.getCustomization().then(setCustomization).catch(() => setCustomization(null));
   }, []);
+
+  useEffect(() => {
+    fetch(`${apiBase}/api/db/auth/deposit-config`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: DepositConfig | null) => {
+        if (d) {
+          setDepositCfg(d);
+          if (!d.enabled) setPayMode('manual');
+        }
+      })
+      .catch(() => setDepositCfg(null));
+  }, [apiBase]);
 
   const carouselRef = useRef<HTMLDivElement | null>(null);
 
@@ -109,7 +201,126 @@ export default function SelfRegistrationPage() {
     el.scrollBy({ left: dir * Math.min(el.clientWidth * 0.8, 360), behavior: 'smooth' });
   };
 
-  const handleRegister = async (e: React.FormEvent) => {
+  // Start a PawaPay v2 Deposit PIN prompt for a card
+  const startPawaPayDeposit = useCallback(
+    async (targetCustomer: Customer, pin: string, phoneToCharge: string, preferredProvider?: string) => {
+      setDepositError('');
+      setDepositBusy(true);
+      try {
+        const res = await fetch(`${apiBase}/api/db/auth/initiate-deposit`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            customer_id: targetCustomer.id,
+            activation_pin: pin,
+            phone: phoneToCharge.trim(),
+            provider: preferredProvider || undefined,
+          }),
+        });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setDepositError(out.error || 'Could not start mobile-money payment. Please try again.');
+          return false;
+        }
+        if (out.already_paid || out.status === 'completed') {
+          if (out.customer) {
+            setCustomer((prev) => ({ ...(prev || targetCustomer), ...out.customer, activation_pin: pin }));
+          }
+          setActiveDeposit({
+            deposit_id: out.deposit_id || '',
+            status: 'completed',
+            amount_rwf: out.amount_rwf ?? depositCfg?.amount_rwf ?? 0,
+            phone: out.phone || phoneToCharge,
+            provider: out.provider || preferredProvider || '',
+            provider_txn_id: out.provider_txn_id,
+            message: out.message || 'Payment confirmed! Your 1-year card is active.',
+          });
+          return true;
+        }
+        setActiveDeposit({
+          deposit_id: out.deposit_id,
+          status: out.status === 'failed' ? 'failed' : 'processing',
+          provider_status: out.provider_status,
+          amount_rwf: out.amount_rwf,
+          phone: out.phone,
+          provider: out.provider,
+          provider_name: out.provider_name || providerLabel(out.provider || ''),
+          ussd_code: out.ussd_code || defaultUssd(out.provider || ''),
+          failure_reason: out.failure_reason,
+          message: out.message,
+        });
+        return true;
+      } catch {
+        setDepositError('Network error while contacting payment gateway. Check your connection and retry.');
+        return false;
+      } finally {
+        setDepositBusy(false);
+      }
+    },
+    [apiBase, depositCfg?.amount_rwf],
+  );
+
+  // Poll deposit status while awaiting customer Mobile Money PIN confirmation
+  const pollDepositStatus = useCallback(
+    async (manual = false) => {
+      if (!activeDeposit?.deposit_id || !customer) return;
+      const pin = customer.activation_pin || activationPin;
+      if (!pin) return;
+      if (manual) setCheckingStatus(true);
+      try {
+        const res = await fetch(`${apiBase}/api/db/auth/deposit-status`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            deposit_id: activeDeposit.deposit_id,
+            customer_id: customer.id,
+            activation_pin: pin,
+          }),
+        });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) return;
+        setActiveDeposit((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: out.status,
+                provider_status: out.provider_status,
+                provider_txn_id: out.provider_txn_id,
+                failure_reason: out.failure_reason,
+                message:
+                  out.status === 'completed'
+                    ? 'Payment received! Your 1-year card is now active.'
+                    : out.status === 'failed'
+                      ? out.failure_reason || 'Payment failed.'
+                      : prev.message,
+              }
+            : null,
+        );
+        if (out.customer && out.status === 'completed') {
+          setCustomer((prev) => ({ ...(prev || customer), ...out.customer, activation_pin: pin }));
+        }
+      } catch { /* silent background poll */ } finally {
+        if (manual) setCheckingStatus(false);
+      }
+    },
+    [activeDeposit?.deposit_id, activationPin, apiBase, customer],
+  );
+
+  useEffect(() => {
+    if (!activeDeposit || activeDeposit.status !== 'processing' || !activeDeposit.deposit_id) return;
+    let count = 0;
+    const timer = setInterval(() => {
+      count++;
+      if (count > 60) {
+        clearInterval(timer);
+        return;
+      }
+      void pollDepositStatus(false);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [activeDeposit?.deposit_id, activeDeposit?.status, pollDepositStatus]);
+
+  const handleRegister = async (e: React.FormEvent, shouldPayNow?: boolean) => {
     e.preventDefault();
     setFormMsg('');
     if (!name.trim() || !phone.trim()) {
@@ -120,6 +331,13 @@ export default function SelfRegistrationPage() {
       setFormMsg('Please enter a 4-digit activation PIN.');
       return;
     }
+    const triggerInstantPay = Boolean(depositCfg?.enabled && (shouldPayNow ?? payOnRegister));
+    const chargePhone = (useDifferentPayPhone ? regPayPhone : phone).trim();
+    if (triggerInstantPay && !chargePhone) {
+      setFormMsg('Enter the MTN MoMo or Airtel Money phone number to pay with.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const { customer: c, error } = await db.selfRegisterCustomer({
@@ -134,14 +352,96 @@ export default function SelfRegistrationPage() {
       if (error || !c) {
         setFormMsg(error || 'Registration failed. Please try again.');
       } else {
-        setCustomer(c);
-        setSenderPhone(phone.trim());
+        const withPin = { ...c, activation_pin: c.activation_pin || activationPin };
+        setCustomer(withPin);
+        setSenderPhone(chargePhone || phone.trim());
+        setDepositPhone(chargePhone || phone.trim());
+        const chosenProv = regPayProvider || guessRwandaProvider(chargePhone || phone.trim());
+        setDepositProvider(chosenProv);
+        setPayMode(depositCfg?.enabled ? 'instant' : 'manual');
         window.scrollTo({ top: 0, behavior: 'smooth' });
+
+        if (triggerInstantPay) {
+          await startPawaPayDeposit(withPin, activationPin, chargePhone, chosenProv || undefined);
+        }
       }
     } catch {
       setFormMsg('Registration failed. Check your connection and retry.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleInstantDepositSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customer) return;
+    if (!depositPhone.trim()) {
+      setDepositError('Enter your MTN MoMo or Airtel Money phone number.');
+      return;
+    }
+    const pin = customer.activation_pin || activationPin;
+    await startPawaPayDeposit(customer, pin, depositPhone, depositProvider || undefined);
+  };
+
+  const handleExistingCardPay = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setExistingMsg('');
+    const code = existingCode.trim().toUpperCase();
+    const pin = existingPin.trim();
+    if (!code || !/^\d{4}$/.test(pin) || !existingPhone.trim()) {
+      setExistingMsg('Enter your Card ID, 4-digit PIN, and Mobile Money phone number.');
+      return;
+    }
+    setExistingBusy(true);
+    try {
+      const found = await db.getCustomerByQRCode(code);
+      if (!found) {
+        setExistingMsg(`Card ${code} not found. Check the Card ID and try again.`);
+        return;
+      }
+      const res = await fetch(`${apiBase}/api/db/auth/initiate-deposit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          qr_code: code,
+          activation_pin: pin,
+          phone: existingPhone.trim(),
+        }),
+      });
+      const out = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setExistingMsg(out.error || 'Could not start payment. Verify your Card ID and PIN.');
+        return;
+      }
+      setActivationPin(pin);
+      const nextCust: Customer = {
+        ...found,
+        ...(out.customer || {}),
+        activation_pin: pin,
+      };
+      setCustomer(nextCust);
+      setDepositPhone(existingPhone.trim());
+      setSenderPhone(existingPhone.trim());
+      setDepositProvider(out.provider || guessRwandaProvider(existingPhone.trim()));
+      setPayMode('instant');
+      setActiveDeposit({
+        deposit_id: out.deposit_id || '',
+        status: out.already_paid || out.status === 'completed' ? 'completed' : out.status === 'failed' ? 'failed' : 'processing',
+        provider_status: out.provider_status,
+        amount_rwf: out.amount_rwf ?? depositCfg?.amount_rwf ?? 0,
+        phone: out.phone || existingPhone.trim(),
+        provider: out.provider || '',
+        provider_name: out.provider_name || providerLabel(out.provider || ''),
+        ussd_code: out.ussd_code || defaultUssd(out.provider || ''),
+        provider_txn_id: out.provider_txn_id,
+        failure_reason: out.failure_reason,
+        message: out.message,
+      });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      setExistingMsg('Network error. Check your connection and retry.');
+    } finally {
+      setExistingBusy(false);
     }
   };
 
@@ -164,7 +464,7 @@ export default function SelfRegistrationPage() {
       if (error || !updated) {
         setPayMsg(error || 'Payment submission failed. Verify the transaction code and retry.');
       } else {
-        setCustomer(updated);
+        setCustomer({ ...updated, activation_pin: customer.activation_pin || activationPin });
         setPayMsg(pendingVerification && message ? message : '');
       }
     } catch {
@@ -190,29 +490,24 @@ export default function SelfRegistrationPage() {
     /* ---------------------------- FRONT FACE ---------------------------- */
     doc.setFillColor(8, 13, 24);
     doc.rect(0, 0, W, H, 'F');
-    // cyan glow edge
     doc.setDrawColor(0, 200, 240);
     doc.setLineWidth(0.5);
     doc.roundedRect(1, 1, W - 2, H - 2, 3, 3, 'S');
 
-    // wordmark
     doc.setTextColor(255, 255, 255);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
     doc.text(wordmark.toUpperCase(), 6, 11);
-    // gold rule
     doc.setDrawColor(232, 177, 58);
     doc.setLineWidth(0.4);
     doc.line(6, 13, 34, 13);
 
-    // THE <BRAND> / DISCOUNT CARD
     doc.setTextColor(0, 200, 240);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(15);
     doc.text(`${cardLabels.frontTitle} ${brand}`.trim(), 6, 24);
     doc.text(cardLabels.frontSubtitle, 6, 31);
 
-    // gold monogram + caption
     doc.setTextColor(232, 177, 58);
     doc.setFontSize(20);
     doc.text(brand, 6, 46);
@@ -244,7 +539,6 @@ export default function SelfRegistrationPage() {
     const helpLines = doc.splitTextToSize(cardLabels.backHelp, 46) as string[];
     doc.text(helpLines.slice(0, 2), 6, 35);
 
-    // QR image from the rendered canvas
     try {
       const canvas = document.getElementById('selfreg-card-qr-canvas') as HTMLCanvasElement | null;
       if (canvas) {
@@ -252,7 +546,6 @@ export default function SelfRegistrationPage() {
       }
     } catch { /* QR is decorative; the card stays valid without it */ }
 
-    // card number + expiry
     doc.setDrawColor(232, 177, 58);
     doc.setLineWidth(0.3);
     doc.roundedRect(30, 42, 18, 7, 1, 1, 'S');
@@ -295,6 +588,8 @@ export default function SelfRegistrationPage() {
   };
 
   const isPaid = customer?.subscription_status === 'paid' && customer?.card_status === 'active';
+  const feeLabel = depositCfg ? `${depositCfg.amount_rwf.toLocaleString()} RWF` : '';
+  const detectedRegProvider = regPayProvider || guessRwandaProvider(useDifferentPayPhone ? regPayPhone : phone);
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 dark:from-slate-950 via-emerald-50/50 dark:via-emerald-950/20 to-teal-50/50 dark:to-teal-950/20 py-6 px-4">
@@ -306,10 +601,10 @@ export default function SelfRegistrationPage() {
             <span>Home</span>
           </a>
           <div className="flex items-center gap-2">
-            <a href="/scan" className="px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 text-slate-700 dark:text-slate-200 rounded-xl text-[11px] font-bold uppercase tracking-wider transition-all">
+            <a href="/scan" className="px-3 sm:px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 text-slate-700 dark:text-slate-200 rounded-xl text-[11px] font-bold uppercase tracking-wider transition-all">
               Scan &amp; Shop
             </a>
-            <a href="/login" className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold uppercase tracking-wider transition-all">
+            <a href="/login" className="px-3 sm:px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold uppercase tracking-wider transition-all">
               Partner Login
             </a>
             <ThemeToggle />
@@ -319,16 +614,18 @@ export default function SelfRegistrationPage() {
         {customer ? (
           /* ============ SUCCESS: card issued ============ */
           <div className="space-y-6">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-6 md:p-8 shadow-sm text-center space-y-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 sm:p-6 md:p-8 shadow-sm text-center space-y-4">
               <div className="w-14 h-14 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-100 dark:border-emerald-900 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
                 <CheckCircle2 className="w-7 h-7" />
               </div>
               <div>
-                <h2 className="text-xl font-black text-slate-800 dark:text-slate-100 tracking-tight">Your card is ready, {customer.name.split(' ')[0]}!</h2>
+                <h2 className="text-xl font-black text-slate-800 dark:text-slate-100 tracking-tight">
+                  {isPaid ? `You're all set, ${customer.name.split(' ')[0]}!` : `Your card is ready, ${customer.name.split(' ')[0]}!`}
+                </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                   {isPaid
-                    ? 'Subscription active — your 1-year physical card is being prepared.'
-                    : 'Online card issued with 14-day access. Pay the subscription below to activate discounts.'}
+                    ? 'Subscription active — show your Card ID at any partner shop to save immediately.'
+                    : 'Online card issued with 14-day access. Complete the mobile-money payment below to activate discounts for 1 year.'}
                 </p>
               </div>
               <div className="inline-block bg-slate-900 text-white rounded-2xl px-8 py-4">
@@ -336,8 +633,7 @@ export default function SelfRegistrationPage() {
                 <p className="font-mono font-black text-2xl tracking-widest">{customer.qr_code}</p>
               </div>
 
-              {/* The member card — same artwork as the admin portal.
-                  Front face carries the brand, back face carries the QR. */}
+              {/* Member card visual */}
               <div className="mx-auto w-fit space-y-3">
                 <div className="flex rounded-full bg-slate-100 dark:bg-slate-800 p-1 w-fit mx-auto">
                   {(['front', 'back'] as CardFace[]).map((f) => (
@@ -369,7 +665,6 @@ export default function SelfRegistrationPage() {
                   />
                 </div>
 
-                {/* Rendered QR canvas — used for the PDF download */}
                 <div className="hidden">
                   <QRCodeCanvas id="selfreg-card-qr-canvas" value={buildCardUrl(customer.qr_code)} size={420} level="M" includeMargin />
                 </div>
@@ -406,6 +701,231 @@ export default function SelfRegistrationPage() {
               </button>
             </div>
 
+            {/* Subscription payment — placed right after the card so members can complete PIN prompt immediately */}
+            {isPaid ? (
+              <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-3xl p-6 text-center space-y-1.5">
+                <p className="text-sm font-bold text-emerald-800 dark:text-emerald-200 flex items-center justify-center gap-2">
+                  <CheckCircle2 className="w-5 h-5" />
+                  Subscription active — show your Card ID ({customer.qr_code}) at any partner shop to save instantly.
+                </p>
+                {activeDeposit?.provider_txn_id && (
+                  <p className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300">
+                    Receipt Txn: {activeDeposit.provider_txn_id}
+                  </p>
+                )}
+              </div>
+            ) : customer.subscription_status === 'pending_verification' ? (
+              <div className="bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 rounded-3xl p-6 text-center space-y-2">
+                <p className="text-sm font-bold text-blue-800 dark:text-blue-200">Payment reference submitted — awaiting verification</p>
+                <p className="text-xs text-blue-700 dark:text-blue-300">
+                  {payMsg || 'An administrator or manager will verify your mobile-money transaction and activate your 1-year card shortly.'}
+                </p>
+              </div>
+            ) : (
+              <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900 rounded-3xl p-5 sm:p-6 md:p-8 shadow-sm space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shrink-0">
+                      <Shield className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">
+                        Activate your 1-year card{feeLabel ? ` — ${feeLabel}` : ''}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {depositCfg?.enabled
+                          ? 'Pay instantly with MTN MoMo or Airtel Money — your card activates automatically once you enter your PIN.'
+                          : 'Pay with mobile money, then submit the transaction code for confirmation.'}
+                      </p>
+                    </div>
+                  </div>
+                  {depositCfg?.enabled && (
+                    <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 text-[11px] font-bold self-start sm:self-auto shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setPayMode('instant')}
+                        className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                          payMode === 'instant'
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        Instant MoMo / Airtel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPayMode('manual')}
+                        className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                          payMode === 'manual'
+                            ? 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        Manual Tx Code
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {depositCfg?.enabled && payMode === 'instant' ? (
+                  activeDeposit && activeDeposit.status === 'processing' ? (
+                    /* Live waiting for PIN confirmation */
+                    <div className="rounded-2xl bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-5 space-y-4">
+                      <div className="flex items-start gap-3">
+                        <RefreshCw className="w-5 h-5 text-amber-600 dark:text-amber-400 animate-spin shrink-0 mt-0.5" />
+                        <div className="space-y-1 min-w-0">
+                          <p className="text-sm font-bold text-amber-900 dark:text-amber-200">
+                            Check your phone to approve {activeDeposit.amount_rwf.toLocaleString()} RWF
+                          </p>
+                          <p className="text-xs text-amber-800 dark:text-amber-300 break-words">
+                            We sent a <b>{activeDeposit.provider_name || providerLabel(activeDeposit.provider)}</b> payment prompt to{' '}
+                            <span className="font-mono font-bold">+{activeDeposit.phone}</span>. Enter your Mobile Money PIN to complete activation.
+                          </p>
+                          {activeDeposit.ussd_code && (
+                            <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90 pt-1">
+                              No popup? Dial{' '}
+                              <span className="font-mono font-black px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-900 border border-amber-300 dark:border-amber-700">
+                                {activeDeposit.ussd_code}
+                              </span>{' '}
+                              to approve the pending transaction.
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={checkingStatus}
+                          onClick={() => void pollDepositStatus(true)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${checkingStatus ? 'animate-spin' : ''}`} />
+                          {checkingStatus ? 'Checking…' : 'Check Payment Status'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveDeposit(null);
+                            setDepositError('');
+                          }}
+                          className="px-3.5 py-2 rounded-xl border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-xs font-bold hover:bg-amber-100/60 dark:hover:bg-amber-900/30 cursor-pointer"
+                        >
+                          Change Number / Retry
+                        </button>
+                        <span className="text-[10px] text-amber-700 dark:text-amber-400 sm:ml-auto">
+                          Auto-checking every 3s…
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    /* Initiate instant deposit form */
+                    <form onSubmit={handleInstantDepositSubmit} className="space-y-4">
+                      {depositCfg.env === 'sandbox' && (
+                        <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 px-3 py-2 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                          Sandbox test mode — no real money will be charged.
+                        </div>
+                      )}
+                      {activeDeposit?.status === 'failed' && (
+                        <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 p-3 flex items-start gap-2 text-xs text-red-800 dark:text-red-300">
+                          <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                          <span>{activeDeposit.failure_reason || 'Previous payment attempt failed. Please try again.'}</span>
+                        </div>
+                      )}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 uppercase tracking-wider">
+                            Mobile Money Number *
+                          </label>
+                          <input
+                            type="tel"
+                            inputMode="tel"
+                            required
+                            value={depositPhone}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setDepositPhone(v);
+                              const g = guessRwandaProvider(v);
+                              if (g) setDepositProvider(g);
+                            }}
+                            placeholder="+25078... or +25072..."
+                            className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 uppercase tracking-wider">
+                            Network Provider
+                          </label>
+                          <select
+                            value={depositProvider}
+                            onChange={(e) => setDepositProvider(e.target.value)}
+                            className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          >
+                            <option value="">Auto-detect from number</option>
+                            {depositCfg.providers.map((p) => (
+                              <option key={p.provider} value={p.provider} disabled={p.status === 'CLOSED'}>
+                                {providerLabel(p.provider)}
+                                {p.status === 'DELAYED' ? ' (delayed)' : p.status === 'CLOSED' ? ' (unavailable)' : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      {depositError && (
+                        <div className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-xl p-3 flex items-start gap-2 text-xs text-red-800 dark:text-red-300">
+                          <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                          <span>{depositError}</span>
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={depositBusy}
+                        className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-xs sm:text-sm font-bold uppercase tracking-wider cursor-pointer"
+                      >
+                        {depositBusy
+                          ? 'Sending payment prompt…'
+                          : `Pay ${depositCfg.amount_rwf.toLocaleString()} RWF via ${depositProvider ? providerLabel(depositProvider) : 'Mobile Money'}`}
+                      </button>
+                      <p className="text-[11px] text-slate-400 text-center">
+                        Secured by PawaPay. A PIN prompt will appear on your phone — no money leaves your wallet until you enter your PIN.
+                      </p>
+                    </form>
+                  )
+                ) : (
+                  /* Manual transaction code fallback */
+                  <form onSubmit={handlePay} className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 uppercase tracking-wider">Provider</label>
+                        <select value={provider} onChange={(e) => setProvider(e.target.value)} className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                          {PAY_PROVIDERS.map((p) => (<option key={p} value={p}>{p}</option>))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 uppercase tracking-wider">Sender phone</label>
+                        <input type="tel" value={senderPhone} onChange={(e) => setSenderPhone(e.target.value)} placeholder="+2507..." className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 uppercase tracking-wider">Transaction code</label>
+                        <input type="text" value={txCode} onChange={(e) => setTxCode(e.target.value)} placeholder="e.g. 123456789" className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                      </div>
+                    </div>
+                    {payMsg && (
+                      <div className="bg-red-50 dark:bg-red-950/50 border border-red-100 dark:border-red-900 rounded-xl p-3 flex items-start gap-2 text-xs text-red-800 dark:text-red-300">
+                        <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                        <span>{payMsg}</span>
+                      </div>
+                    )}
+                    <button type="submit" disabled={paying} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer">
+                      {paying ? 'Submitting payment...' : 'Submit payment reference'}
+                    </button>
+                    <p className="text-[11px] text-slate-400 text-center">Paid at a counter instead? An admin or manager can activate your card — keep your Card ID safe.</p>
+                  </form>
+                )}
+              </div>
+            )}
+
             <MemberReferralEarnings code={customer.qr_code} pin={customer.activation_pin || activationPin} />
 
             {/* Referral QR */}
@@ -439,58 +959,6 @@ export default function SelfRegistrationPage() {
                 </div>
               </div>
             </div>
-
-            {/* Subscription payment */}
-            {isPaid ? (
-              <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-3xl p-6 text-center">
-                <p className="text-sm font-bold text-emerald-800 dark:text-emerald-200">Subscription active — show your Card ID ({customer.qr_code}) at any partner shop to save instantly.</p>
-              </div>
-            ) : customer.subscription_status === 'pending_verification' ? (
-              <div className="bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 rounded-3xl p-6 text-center space-y-2">
-                <p className="text-sm font-bold text-blue-800 dark:text-blue-200">Payment reference submitted — awaiting verification</p>
-                <p className="text-xs text-blue-700 dark:text-blue-300">
-                  {payMsg || 'An administrator or manager will verify your mobile-money transaction and activate your 1-year card shortly.'}
-                </p>
-              </div>
-            ) : (
-              <form onSubmit={handlePay} className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900 rounded-3xl p-6 md:p-8 shadow-sm space-y-4">
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border border-amber-100 dark:border-amber-900">
-                    <Shield className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">Submit subscription payment</h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Pay with mobile money, then submit the transaction code for confirmation. Once verified, discounts unlock for a full year.</p>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 uppercase tracking-wider">Provider</label>
-                    <select value={provider} onChange={(e) => setProvider(e.target.value)} className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500">
-                      {PAY_PROVIDERS.map((p) => (<option key={p} value={p}>{p}</option>))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 uppercase tracking-wider">Sender phone</label>
-                    <input type="tel" value={senderPhone} onChange={(e) => setSenderPhone(e.target.value)} placeholder="+2507..." className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 uppercase tracking-wider">Transaction code</label>
-                    <input type="text" value={txCode} onChange={(e) => setTxCode(e.target.value)} placeholder="e.g. 123456789" className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500" />
-                  </div>
-                </div>
-                {payMsg && (
-                  <div className="bg-red-50 dark:bg-red-950/50 border border-red-100 dark:border-red-900 rounded-xl p-3 flex items-start gap-2 text-xs text-red-800 dark:text-red-300">
-                    <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-                    <span>{payMsg}</span>
-                  </div>
-                )}
-                <button type="submit" disabled={paying} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer">
-                  {paying ? 'Submitting payment...' : 'Submit payment reference'}
-                </button>
-                <p className="text-[11px] text-slate-400 text-center">Paid at a counter instead? An admin or manager can activate your card — keep your Card ID safe.</p>
-              </form>
-            )}
           </div>
         ) : (
           /* ============ REGISTRATION ============ */
@@ -498,12 +966,14 @@ export default function SelfRegistrationPage() {
             <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-6 md:p-8 shadow-sm text-center">
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-100/70 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-200 rounded-full text-[10px] font-black uppercase tracking-widest">
                 <UserPlus className="w-3.5 h-3.5" />
-                Free self-registration • no email needed
+                Quick self-registration • no email needed
               </span>
               <h2 className="text-2xl font-black text-slate-900 dark:text-slate-100 tracking-tight mt-3">Get your Advantage Card</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xl mx-auto">
-                Register in under a minute and receive an online card with 14-day access right away.
-                Pay the subscription to unlock discounts and receive your 1-year physical card.
+                Register in under a minute and receive your online card right away.
+                {depositCfg?.enabled
+                  ? ` Activate instant 1-year discounts with ${feeLabel} via MTN MoMo or Airtel Money, or start free and pay later.`
+                  : ' Pay the subscription to unlock discounts and receive your 1-year physical card.'}
               </p>
             </div>
 
@@ -564,8 +1034,15 @@ export default function SelfRegistrationPage() {
             </div>
 
             {/* Registration form */}
-            <form onSubmit={handleRegister} className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-6 md:p-8 shadow-sm space-y-4">
-              <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">Card issuing form</h3>
+            <form onSubmit={(e) => void handleRegister(e)} className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 sm:p-6 md:p-8 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">Card issuing form</h3>
+                {depositCfg?.enabled && (
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                    1-Year Card: {feeLabel}
+                  </span>
+                )}
+              </div>
               {initialRef && (
                 <div className={`rounded-xl p-3 text-xs flex items-start gap-2 ${refereeName ? 'bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200' : 'bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300'}`}>
                   {refereeName ? (
@@ -580,32 +1057,209 @@ export default function SelfRegistrationPage() {
                   <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 uppercase tracking-wider">Full name *</label>
                   <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Jean Bosco" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
                 </div>
-<div>
-                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 uppercase tracking-wider">Phone number *</label>
-                <input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+2507..." className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 uppercase tracking-wider">Phone number *</label>
+                  <input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+25078... or +25072..." className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 uppercase tracking-wider">Activation PIN (4 digits) *</label>
+                  <input type="password" inputMode="numeric" maxLength={4} value={activationPin} onChange={(e) => setActivationPin(e.target.value.replace(/\D/g, '').slice(0, 4))} placeholder="••••" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                  <p className="text-[10px] text-slate-400 mt-1">You will be asked for this PIN every time you apply a discount.</p>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 uppercase tracking-wider">Referrer Card ID (optional)</label>
+                  <input type="text" value={referee} onChange={(e) => setReferee(e.target.value.toUpperCase())} placeholder="e.g. CUST-001" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                </div>
               </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 uppercase tracking-wider">Activation PIN (4 digits) *</label>
-                <input type="password" inputMode="numeric" maxLength={4} value={activationPin} onChange={(e) => setActivationPin(e.target.value.replace(/\D/g, '').slice(0, 4))} placeholder="••••" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-500" />
-                <p className="text-[10px] text-slate-400 mt-1">You will be asked for this PIN every time you apply a discount.</p>
-              </div>
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5 uppercase tracking-wider">Referrer Card ID (optional)</label>
-                <input type="text" value={referee} onChange={(e) => setReferee(e.target.value.toUpperCase())} placeholder="e.g. CUST-001" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-emerald-500" />
-              </div>
+
+              {/* Instant Mobile-Money Deposit option during registration */}
+              {depositCfg?.enabled && (
+                <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/20 p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                        Activate immediately with Mobile Money ({feeLabel})
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Pay right after issuing your card via MTN MoMo or Airtel Money PIN prompt.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={payOnRegister}
+                      onChange={(e) => setPayOnRegister(e.target.checked)}
+                      aria-label="Activate immediately with Mobile Money"
+                      className="mt-1 h-4 w-4 rounded accent-emerald-600 cursor-pointer shrink-0"
+                    />
+                  </div>
+
+                  {payOnRegister && (
+                    <div className="space-y-3 pt-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                            Mobile Money Provider
+                          </label>
+                          <select
+                            value={regPayProvider}
+                            onChange={(e) => setRegPayProvider(e.target.value)}
+                            className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold"
+                          >
+                            <option value="">
+                              Auto-detect{detectedRegProvider ? ` (${providerLabel(detectedRegProvider)})` : ''}
+                            </option>
+                            {depositCfg.providers.map((p) => (
+                              <option key={p.provider} value={p.provider} disabled={p.status === 'CLOSED'}>
+                                {providerLabel(p.provider)}
+                                {p.status === 'DELAYED' ? ' (delayed)' : p.status === 'CLOSED' ? ' (unavailable)' : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="flex flex-col justify-end">
+                          <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 font-medium cursor-pointer py-2">
+                            <input
+                              type="checkbox"
+                              checked={useDifferentPayPhone}
+                              onChange={(e) => setUseDifferentPayPhone(e.target.checked)}
+                              className="h-3.5 w-3.5 rounded accent-emerald-600"
+                            />
+                            <span>Pay from a different phone number</span>
+                          </label>
+                        </div>
+                      </div>
+                      {useDifferentPayPhone && (
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                            Payer Mobile Money Number *
+                          </label>
+                          <input
+                            type="tel"
+                            value={regPayPhone}
+                            onChange={(e) => setRegPayPhone(e.target.value)}
+                            placeholder="+25078... or +25072..."
+                            className="w-full px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {formMsg && (
                 <div className="bg-red-50 dark:bg-red-950/50 border border-red-100 dark:border-red-900 rounded-xl p-3 flex items-start gap-2 text-xs text-red-800 dark:text-red-300">
                   <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
                   <span>{formMsg}</span>
                 </div>
               )}
-              <button type="submit" disabled={submitting} className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-sm font-bold uppercase tracking-wider cursor-pointer inline-flex items-center justify-center gap-2">
-                <UserPlus className="w-4 h-4" />
-                <span>{submitting ? 'Issuing your card...' : 'Issue my online card'}</span>
-              </button>
-              <p className="text-[11px] text-slate-400 text-center">No email required. Your 14-day online card is free — subscription payment activates discounts + the 1-year physical card.</p>
+
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="flex-1 py-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-xs sm:text-sm font-bold uppercase tracking-wider cursor-pointer inline-flex items-center justify-center gap-2"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>
+                    {submitting
+                      ? depositCfg?.enabled && payOnRegister
+                        ? 'Registering & sending prompt…'
+                        : 'Issuing your card…'
+                      : depositCfg?.enabled && payOnRegister
+                        ? `Register & Pay ${feeLabel}`
+                        : 'Issue my online card'}
+                  </span>
+                </button>
+                {depositCfg?.enabled && payOnRegister && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={(e) => void handleRegister(e as any, false)}
+                    className="sm:w-auto px-4 py-3.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer disabled:opacity-50"
+                  >
+                    Register &amp; Pay Later
+                  </button>
+                )}
+              </div>
+
+              <p className="text-[11px] text-slate-400 text-center">
+                No email required. Subscription payment activates 1-year partner discounts{depositCfg?.enabled ? ' automatically via MTN MoMo or Airtel Money.' : ' + the 1-year physical card.'}
+              </p>
             </form>
+
+            {/* Already registered an unpaid card? Pay now shortcut */}
+            {depositCfg?.enabled && (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 sm:p-6 shadow-sm">
+                <button
+                  type="button"
+                  onClick={() => setExistingOpen((v) => !v)}
+                  className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                >
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                      Already registered? Activate an existing unpaid card
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Pay {feeLabel} with MTN MoMo or Airtel Money using your Card ID and 4-digit PIN.
+                    </p>
+                  </div>
+                  <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
+                    {existingOpen ? 'Hide' : 'Pay now →'}
+                  </span>
+                </button>
+                {existingOpen && (
+                  <form onSubmit={handleExistingCardPay} className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">Card ID *</label>
+                        <input
+                          type="text"
+                          value={existingCode}
+                          onChange={(e) => setExistingCode(e.target.value.toUpperCase())}
+                          placeholder="e.g. CUST-015"
+                          className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">4-Digit PIN *</label>
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={existingPin}
+                          onChange={(e) => setExistingPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                          placeholder="••••"
+                          className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono tracking-widest font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">MoMo / Airtel Number *</label>
+                        <input
+                          type="tel"
+                          value={existingPhone}
+                          onChange={(e) => setExistingPhone(e.target.value)}
+                          placeholder="+25078... or +25072..."
+                          className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold"
+                        />
+                      </div>
+                    </div>
+                    {existingMsg && (
+                      <div className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-xl p-2.5 text-xs text-red-700 dark:text-red-300 font-semibold">
+                        {existingMsg}
+                      </div>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={existingBusy}
+                      className="w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer disabled:opacity-50"
+                    >
+                      {existingBusy ? 'Sending prompt…' : `Pay ${feeLabel} Now`}
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
 
             {/* Existing member referral credits lookup */}
             <MemberReferralLookup joinUrlFor={buildJoinUrl} />

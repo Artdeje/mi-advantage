@@ -17,6 +17,7 @@ import {
   isEmailNotNullError,
 } from "./db";
 import { registerReferralRoutes, safeSettle, assertRefereeChangeAllowed } from "./referrals";
+import { registerDepositRoutes } from "./deposits";
 import {
   clientIpOf,
   createLockoutTracker,
@@ -253,7 +254,10 @@ const PUBLIC_POST_PATHS = new Set([
   "/api/db/auth/referrals",
   "/api/db/auth/verify-card-pin",
   "/api/db/auth/guest-sale",
-  "/api/pawapay/callback", // self-verifies by re-fetching status from PawaPay
+  "/api/db/auth/predict-deposit-provider",
+  "/api/db/auth/initiate-deposit",
+  "/api/db/auth/deposit-status",
+  "/api/pawapay/callback", // self-verifies by re-fetching status from PawaPay (deposits & payouts)
 ]);
 
 declare global {
@@ -281,6 +285,9 @@ function authMiddleware(req: express.Request, res: express.Response, next: expre
   }
   // /api/db/test returns { ok } publicly and detailed DB diagnostics only for admins
   if (req.method === "GET" && req.path === "/api/db/test") { next(); return; }
+
+  // Public sanitized deposit fee & provider availability for /join card registration
+  if (req.method === "GET" && req.path === "/api/db/auth/deposit-config") { next(); return; }
 
   // Explicitly public auth & guest-flow POST routes (NOT /api/db/auth/validate or /change-password!)
   if (req.method === "POST" && PUBLIC_POST_PATHS.has(req.path)) { next(); return; }
@@ -315,6 +322,7 @@ function authMiddleware(req: express.Request, res: express.Response, next: expre
 
 app.use(authMiddleware);
 registerReferralRoutes(app);
+registerDepositRoutes(app);
 
 // ==========================================
 // RBAC & ERROR HELPERS
@@ -1199,7 +1207,7 @@ app.get("/api/db/test", async (req, res) => {
       const { error } = await db.from(t).select("id", { head: true, count: "exact" });
       tableStatus[t] = !error;
     }
-    for (const t of ["referral_rewards", "referral_payouts", "payment_settings"]) {
+    for (const t of ["referral_rewards", "referral_payouts", "payment_settings", "subscription_deposits"]) {
       try {
         await poolQuery(`SELECT 1 FROM \`${t}\` LIMIT 1`);
         tableStatus[t] = true;

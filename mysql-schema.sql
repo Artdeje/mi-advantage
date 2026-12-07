@@ -219,8 +219,36 @@ CREATE TABLE IF NOT EXISTS payment_settings (
     token_hint VARCHAR(32) NOT NULL DEFAULT '',
     enabled TINYINT(1) NOT NULL DEFAULT 1,
     customer_message VARCHAR(22) NOT NULL DEFAULT 'Mi Advantage Referral',
+    deposits_enabled TINYINT(1) NOT NULL DEFAULT 1,
+    subscription_fee_rwf INT NOT NULL DEFAULT 1000,
+    deposit_message VARCHAR(22) NOT NULL DEFAULT 'Mi Advantage Card',
     updated_by VARCHAR(255) NOT NULL DEFAULT '',
     updated_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+-- Server-only member card subscription deposit ledger (PawaPay v2 collections).
+CREATE TABLE IF NOT EXISTS subscription_deposits (
+    id VARCHAR(100) PRIMARY KEY,
+    customer_id VARCHAR(100) NOT NULL,
+    qr_code VARCHAR(50) NOT NULL DEFAULT '',
+    customer_name VARCHAR(255) NOT NULL DEFAULT '',
+    amount_rwf INT NOT NULL,
+    currency VARCHAR(10) NOT NULL DEFAULT 'RWF',
+    phone VARCHAR(30) NOT NULL,
+    provider VARCHAR(40) NOT NULL,
+    pawapay_id VARCHAR(64) NOT NULL,
+    env VARCHAR(20) NOT NULL DEFAULT 'live',
+    status VARCHAR(20) NOT NULL DEFAULT 'processing',
+    provider_status VARCHAR(30) NOT NULL DEFAULT 'SUBMITTING',
+    provider_txn_id VARCHAR(100) NOT NULL DEFAULT '',
+    failure_code VARCHAR(80) NOT NULL DEFAULT '',
+    failure_reason VARCHAR(500) NOT NULL DEFAULT '',
+    created_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
+    completed_at DATETIME(3) NULL,
+    UNIQUE KEY uq_deposits_pawapay (pawapay_id),
+    INDEX idx_deposits_customer (customer_id, created_at),
+    INDEX idx_deposits_status (status, created_at),
+    FOREIGN KEY (customer_id) REFERENCES customers(id) ON UPDATE CASCADE ON DELETE CASCADE
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 INSERT IGNORE INTO customization (id, theme_color, title, subtitle, home_h1, home_h2, home_p)

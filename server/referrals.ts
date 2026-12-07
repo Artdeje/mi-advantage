@@ -27,8 +27,9 @@ import {
   initiatePayout,
   checkPayoutStatus,
   getWalletBalances,
-  getRwandaPayoutProviders,
+  fetchRwandaCapabilities,
 } from "./pawapay";
+import { handleDepositCallback, invalidateDepositProviderCache } from "./deposits";
 
 const referralPinIpLimit = createRateLimiter({ windowMs: 60_000, max: 15 });
 const referralPinLockout = createLockoutTracker({ maxFailures: 5, lockoutMs: 15 * 60_000 });
@@ -880,22 +881,34 @@ export function registerReferralRoutes(app: Express) {
         return;
       }
       const enabled = req.body?.enabled !== false;
+      const depositsEnabled =
+        typeof req.body?.deposits_enabled === "boolean" ? req.body.deposits_enabled : undefined;
+      const subscriptionFeeRwf =
+        req.body?.subscription_fee_rwf !== undefined && req.body?.subscription_fee_rwf !== ""
+          ? Number(req.body.subscription_fee_rwf)
+          : undefined;
+      const depositMessage =
+        typeof req.body?.deposit_message === "string" ? req.body.deposit_message : undefined;
       const apiToken = typeof req.body?.api_token === "string" ? req.body.api_token : undefined;
       const customerMessage = typeof req.body?.customer_message === "string" ? req.body.customer_message : undefined;
       const actor = staffActor(req);
       const { config, tokenUpdated } = await savePawapaySettings({
         env: normalizePawapayEnv(rawEnv),
         enabled,
+        depositsEnabled,
+        subscriptionFeeRwf,
+        depositMessage,
         apiToken,
         customerMessage,
         updatedBy: actor.label,
       });
+      invalidateDepositProviderCache();
       // Never log the raw token value!
       await audit(
         "Payment API Settings Updated",
         "Admin",
         actor.email,
-        `Updated PawaPay settings: env=${config.env}, enabled=${config.enabled ? "yes" : "no"}, token=${tokenUpdated ? `updated (${config.tokenHint})` : "unchanged"}, message="${config.customerMessage}" — by ${actor.label}.`,
+        `Updated PawaPay settings: env=${config.env}, payouts=${config.enabled ? "yes" : "no"}, deposits=${config.depositsEnabled ? "yes" : "no"} (${config.subscriptionFeeRwf} RWF), token=${tokenUpdated ? `updated (${config.tokenHint})` : "unchanged"}, message="${config.customerMessage}" — by ${actor.label}.`,
       );
       res.json({ ok: true, tokenUpdated, settings: config });
     } catch (err: any) { pawapayFail(res, err); }
@@ -911,6 +924,7 @@ export function registerReferralRoutes(app: Express) {
     try {
       const actor = staffActor(req);
       const config = await clearPawapayToken(actor.label);
+      invalidateDepositProviderCache();
       await audit(
         "Payment API Token Removed",
         "Admin",
@@ -951,24 +965,55 @@ export function registerReferralRoutes(app: Express) {
       if (!cfg.configured) {
         res.json({
           configured: false,
+          payoutsReady: false,
+          depositsReady: false,
           enabled: cfg.enabled,
           hasSavedToken: cfg.hasSavedToken,
           env: cfg.env,
           source: cfg.source,
+          enabledOps: [],
           providers: [],
+          depositProviders: [],
+          rwaBalance: null,
           balances: [],
         });
         return;
       }
-      const [providers, balances] = await Promise.all([
-        getRwandaPayoutProviders().catch((e: any) => { throw e; }),
+      const [caps, balances] = await Promise.all([
+        fetchRwandaCapabilities().catch((e: any) => { throw e; }),
         getWalletBalances(),
       ]);
-      res.json({ configured: true, enabled: cfg.enabled, env: cfg.env, source: cfg.source, providers, balances });
+      const rwaWallet = balances.find((b) => b.country === "RWA" && b.currency === "RWF");
+      res.json({
+        configured: true,
+        payoutsReady: caps.payoutProviders.length > 0,
+        depositsReady: caps.depositProviders.length > 0,
+        enabled: cfg.enabled,
+        env: cfg.env,
+        source: cfg.source,
+        enabledOps: caps.enabledOps,
+        providers: caps.payoutProviders,
+        depositProviders: caps.depositProviders,
+        rwaBalance: rwaWallet ? rwaWallet.balance : null,
+        balances,
+      });
     } catch (err: any) {
       if (err instanceof PawapayError) {
         const cfg = await loadPawapayConfig().catch(() => ({ env: "sandbox" as const, enabled: true, source: "none" as const }));
-        res.json({ configured: true, enabled: cfg.enabled, env: cfg.env, source: cfg.source, providers: [], balances: [], error: err.message });
+        res.json({
+          configured: true,
+          payoutsReady: false,
+          depositsReady: false,
+          enabled: cfg.enabled,
+          env: cfg.env,
+          source: cfg.source,
+          enabledOps: [],
+          providers: [],
+          depositProviders: [],
+          rwaBalance: null,
+          balances: [],
+          error: err.message,
+        });
         return;
       }
       fail(res, err);
@@ -1020,14 +1065,37 @@ export function registerReferralRoutes(app: Express) {
       const referrer = custRows[0];
       if (!referrer) { res.status(404).json({ error: "Referrer not found." }); return; }
 
-      // 1. Validate number + provider with PawaPay BEFORE reserving any credits.
+      // 1. Pre-flight check: verify number + confirm Rwanda PAYOUTS are enabled BEFORE reserving credits.
       const rawPhone = normalizeRwandaMsisdn(req.body?.phone || referrer.phone);
       if (rawPhone.length < 11) { res.status(400).json({ error: "This referrer has no valid mobile-money number. Enter one in the payout form." }); return; }
-      const predicted = await predictProvider(rawPhone);
+      const [predicted, caps, balances] = await Promise.all([
+        predictProvider(rawPhone),
+        fetchRwandaCapabilities(),
+        getWalletBalances(),
+      ]);
       if (predicted.country !== "RWA") { res.status(400).json({ error: "Only Rwandan (RWF) mobile-money numbers are supported." }); return; }
       const requested = String(req.body?.provider || "").trim().toUpperCase();
       const provider = /^[A-Z_]+_RWA$/.test(requested) ? requested : predicted.provider;
       const phoneNumber = predicted.phoneNumber;
+
+      if (caps.payoutProviders.length === 0) {
+        const activeOps = caps.enabledOps.length ? ` (currently enabled: ${caps.enabledOps.join(", ")})` : "";
+        res.status(400).json({
+          error: `Payouts are not enabled for Rwanda on your PawaPay ${cfg.env.toUpperCase()} account${activeOps}. Ask PawaPay support to activate Payouts for MTN_MOMO_RWA and AIRTEL_RWA, or record a manual payout instead.`,
+        });
+        return;
+      }
+      const provCap = caps.payoutProviders.find((p) => p.provider === provider);
+      if (!provCap) {
+        res.status(400).json({
+          error: `${provider} does not have Payouts enabled on your PawaPay ${cfg.env.toUpperCase()} account.`,
+        });
+        return;
+      }
+      if (provCap.status === "CLOSED") {
+        res.status(503).json({ error: `${provCap.displayName} payouts are temporarily closed. Try again later.` });
+        return;
+      }
 
       // 2. Reserve the oldest unpaid rewards (FIFO) inside a locked transaction.
       conn = await getPool().getConnection();
@@ -1053,6 +1121,25 @@ export function registerReferralRoutes(app: Express) {
         ids.push(r.id);
       }
       if (amount <= 0) { await conn.rollback(); res.status(400).json({ error: "Nothing to pay out." }); return; }
+
+      if (provCap.minAmount !== undefined && amount < provCap.minAmount) {
+        await conn.rollback();
+        res.status(400).json({ error: `Payout amount (${amount.toLocaleString()} RWF) is below ${provCap.displayName}'s minimum of ${provCap.minAmount.toLocaleString()} RWF.` });
+        return;
+      }
+      if (provCap.maxAmount !== undefined && amount > provCap.maxAmount) {
+        await conn.rollback();
+        res.status(400).json({ error: `Payout amount (${amount.toLocaleString()} RWF) exceeds ${provCap.displayName}'s maximum of ${provCap.maxAmount.toLocaleString()} RWF.` });
+        return;
+      }
+      const rwaWallet = balances.find((b) => b.country === "RWA" && b.currency === "RWF");
+      if (rwaWallet && Number.isFinite(Number(rwaWallet.balance)) && Number(rwaWallet.balance) < amount) {
+        await conn.rollback();
+        res.status(400).json({
+          error: `Insufficient PawaPay Rwanda (RWF) wallet balance (${Number(rwaWallet.balance).toLocaleString()} RWF available, ${amount.toLocaleString()} RWF needed). Fund your PawaPay wallet first.`,
+        });
+        return;
+      }
 
       const payoutId = uid("pay");
       const pawapayId = newPayoutUuid();
@@ -1097,10 +1184,15 @@ export function registerReferralRoutes(app: Express) {
           message = "Payout accepted by PawaPay and is being delivered to the mobile-money wallet.";
         }
       } catch (err: any) {
-        // Auth failure etc.: nothing was sent, release the reservation.
+        // Auth/permission failure etc.: nothing was sent, release the reservation.
         if (err instanceof PawapayError) {
           await releaseFailedPayout(payoutId, err.message, "ERROR");
-          res.status(err.status === 429 ? 429 : 502).json({ error: err.message, payout_id: payoutId, status: "failed" });
+          res.status(err.status === 429 ? 429 : err.failureCode === "PAYOUTS_NOT_ALLOWED" ? 400 : 502).json({
+            error: err.message,
+            failure_code: err.failureCode,
+            payout_id: payoutId,
+            status: "failed",
+          });
           return;
         }
         throw err;
@@ -1149,20 +1241,27 @@ export function registerReferralRoutes(app: Express) {
     } catch (err: any) { pawapayFail(res, err); }
   });
 
-  // ---- PawaPay callback (public). Never trusts the body: re-fetches the real status from PawaPay. ----
+  // ---- PawaPay callback (public, handles BOTH Deposits and Payouts).
+  //      Never trusts the request body: always re-fetches real status from PawaPay. ----
   app.post("/api/pawapay/callback", async (req, res) => {
     const ipCheck = pawapayIpLimit.check(clientIpOf(req));
     if (!ipCheck.allowed) { res.status(429).json({ error: "Too many requests." }); return; }
-    const pawapayId = String(req.body?.payoutId || "");
+    const depositUuid = String(req.body?.depositId || "");
+    const payoutUuid = String(req.body?.payoutId || "");
     // Always 200 so PawaPay does not retry forever for ids we do not know.
-    if (!UUID_RE.test(pawapayId)) { res.json({ ok: true }); return; }
+    if (!UUID_RE.test(depositUuid) && !UUID_RE.test(payoutUuid)) { res.json({ ok: true }); return; }
     try {
       const cfg = await loadPawapayConfig();
       if (!hasActivePawapayToken(cfg)) { res.json({ ok: true }); return; }
-      await ensurePayoutSchema();
-      const [rows]: any = await poolQuery("SELECT * FROM referral_payouts WHERE pawapay_id = ? LIMIT 1", [pawapayId]);
-      if (rows[0] && rows[0].status === "processing") {
-        await applyPayoutStatus(rows[0], await checkPayoutStatus(pawapayId));
+      if (UUID_RE.test(depositUuid)) {
+        await handleDepositCallback(depositUuid);
+      }
+      if (UUID_RE.test(payoutUuid)) {
+        await ensurePayoutSchema();
+        const [rows]: any = await poolQuery("SELECT * FROM referral_payouts WHERE pawapay_id = ? LIMIT 1", [payoutUuid]);
+        if (rows[0] && rows[0].status === "processing") {
+          await applyPayoutStatus(rows[0], await checkPayoutStatus(payoutUuid));
+        }
       }
       res.json({ ok: true });
     } catch (err: any) {

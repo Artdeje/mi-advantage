@@ -41,6 +41,9 @@ async function main() {
       ["referral_payouts", "provider_txn_id", "VARCHAR(100) NOT NULL DEFAULT ''"],
       ["referral_payouts", "provider_status", "VARCHAR(30) NOT NULL DEFAULT ''"],
       ["referral_payouts", "failure_reason", "VARCHAR(500) NOT NULL DEFAULT ''"],
+      ["payment_settings", "deposits_enabled", "TINYINT(1) NOT NULL DEFAULT 1"],
+      ["payment_settings", "subscription_fee_rwf", "INT NOT NULL DEFAULT 1000"],
+      ["payment_settings", "deposit_message", "VARCHAR(22) NOT NULL DEFAULT 'Mi Advantage Card'"],
     ];
     for (const [table, col, def] of addColumns) {
       const [r]: any = await conn.query(
