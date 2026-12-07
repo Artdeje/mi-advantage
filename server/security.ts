@@ -227,3 +227,87 @@ export function sanitizeRows<T>(
 export function clientIpOf(req: { ip?: string; socket?: { remoteAddress?: string } }): string {
   return String(req.ip || req.socket?.remoteAddress || "unknown");
 }
+
+// ---------- Secret encryption at rest (AES-256-GCM) ----------
+function getExplicitSecretKey(): Buffer | null {
+  const raw = (process.env.SETTINGS_ENCRYPTION_KEY || process.env.SESSION_SECRET || "").trim();
+  if (!raw) return null;
+  return crypto
+    .createHash("sha256")
+    .update(`mi-advantage:settings-key:v1:${raw}`, "utf8")
+    .digest();
+}
+
+function getFallbackSecretKey(): Buffer {
+  // Stable across restarts on the same deployment so tokens stored via the
+  // Admin Dashboard remain decryptable even if SETTINGS_ENCRYPTION_KEY isn't set.
+  const seed = [
+    process.env.MYSQL_PASSWORD || process.env.DB_PASSWORD || "",
+    process.env.DATABASE_URL || process.env.MYSQL_URL || "",
+    process.env.MYSQL_USER || process.env.DB_USER || "",
+    process.env.MYSQL_DATABASE || process.env.DB_NAME || "",
+  ].join("|");
+  return crypto
+    .createHash("sha256")
+    .update(`mi-advantage:settings-db:v1:${seed}`, "utf8")
+    .digest();
+}
+
+export function hasExplicitEncryptionKey(): boolean {
+  return Boolean((process.env.SETTINGS_ENCRYPTION_KEY || process.env.SESSION_SECRET || "").trim());
+}
+
+export function encryptSecret(plain: string): string {
+  const explicit = getExplicitSecretKey();
+  const tagMode = explicit ? "v1k" : "v1d";
+  const key = explicit || getFallbackSecretKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `enc:${tagMode}:${iv.toString("base64url")}:${authTag.toString("base64url")}:${enc.toString("base64url")}`;
+}
+
+/** Returns decrypted string, or null if encrypted data cannot be decrypted with current key. */
+export function decryptSecret(stored: string | null | undefined): string | null {
+  const s = String(stored || "").trim();
+  if (!s) return "";
+  if (!s.startsWith("enc:")) return null;
+  const parts = s.split(":");
+  if (parts.length !== 5) return null;
+  const [, mode, ivB64, tagB64, dataB64] = parts;
+  const candidates: Buffer[] = [];
+  if (mode === "v1k") {
+    const k = getExplicitSecretKey();
+    if (k) candidates.push(k);
+  } else if (mode === "v1d") {
+    candidates.push(getFallbackSecretKey());
+    const k = getExplicitSecretKey();
+    if (k) candidates.push(k);
+  } else {
+    return null;
+  }
+  const iv = Buffer.from(ivB64, "base64url");
+  const authTag = Buffer.from(tagB64, "base64url");
+  const data = Buffer.from(dataB64, "base64url");
+  for (const key of candidates) {
+    try {
+      const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAuthTag(authTag);
+      const dec = Buffer.concat([decipher.update(data), decipher.final()]);
+      return dec.toString("utf8");
+    } catch {
+      // try next candidate key
+    }
+  }
+  return null;
+}
+
+export function maskSecret(secret: string): string {
+  const s = String(secret || "").trim();
+  if (!s) return "";
+  if (s.length >= 12) return `${s.slice(0, 4)}••••${s.slice(-4)}`;
+  if (s.length >= 6) return `••••${s.slice(-4)}`;
+  return "••••";
+}
+

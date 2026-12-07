@@ -210,6 +210,19 @@ CREATE TABLE IF NOT EXISTS referral_rewards (
     FOREIGN KEY (payout_id) REFERENCES referral_payouts(id) ON UPDATE CASCADE ON DELETE SET NULL
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
+-- Server-only payment gateway credentials (never exposed via generic /api/db/:table CRUD).
+CREATE TABLE IF NOT EXISTS payment_settings (
+    id VARCHAR(50) PRIMARY KEY,
+    provider VARCHAR(50) NOT NULL DEFAULT 'pawapay',
+    env VARCHAR(20) NOT NULL DEFAULT 'sandbox',
+    api_token_enc TEXT NULL,
+    token_hint VARCHAR(32) NOT NULL DEFAULT '',
+    enabled TINYINT(1) NOT NULL DEFAULT 1,
+    customer_message VARCHAR(22) NOT NULL DEFAULT 'Mi Advantage Referral',
+    updated_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
 INSERT IGNORE INTO customization (id, theme_color, title, subtitle, home_h1, home_h2, home_p)
 VALUES (
     'global-config', 'green',

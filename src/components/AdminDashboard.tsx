@@ -80,6 +80,7 @@ import { QRCodeCanvas } from "qrcode.react";
 import ThemeToggle from "./ThemeToggle";
 import LiveBadge from "./LiveBadge";
 import ReferralsPanel, { ReferralMetricsStrip } from "./ReferralsPanel";
+import PaymentApiSettings from "./PaymentApiSettings";
 import ShopCounterQr, { downloadShopQrSvg, printShopQrSvg } from "./ShopCounterQr";
 import {
   MemberCard,
@@ -274,6 +275,7 @@ export default function AdminDashboard({
     if (path.includes("/referrers")) return "referrers";
     if (path.includes("/reports")) return "reports";
     if (path.includes("/customize")) return "customization";
+    if (path.includes("/payments")) return "payments";
     if (path.includes("/logs")) return "audits";
     return "analytics";
   };
@@ -286,6 +288,7 @@ export default function AdminDashboard({
     | "referrers"
     | "reports"
     | "customization"
+    | "payments"
     | "audits"
     | "admins"
   >(getInitialTab());
@@ -1846,22 +1849,21 @@ export default function AdminDashboard({
       { id: "referrers", label: "Referrers", icon: Users },
       { id: "reports", label: "Reports PDF", icon: FileText },
       { id: "customization", label: "Branding", icon: Palette },
+      { id: "payments", label: "Payment API", icon: KeyRound },
       { id: "admins", label: "Admins", icon: Shield },
       { id: "audits", label: "Audit Logs", icon: History },
     ] as const
-  ).filter((t) => t.id !== "admins" || isSuperAdmin);
-  // Managers cannot access customization/branding settings
-  if (isManager) {
-    tabs.splice(tabs.findIndex((t) => t.id === "customization"), 1);
-  }
+  ).filter((t) => {
+    if (t.id === "admins" && !isSuperAdmin) return false;
+    // Managers cannot access branding or Payment API credentials
+    if (isManager && (t.id === "customization" || t.id === "payments")) return false;
+    return true;
+  });
 
-  // Main menu + grouped Settings menu (Branding, Admins, Database, Audit Logs)
-  const mainTabs = tabs.filter(
-    (t) => !["customization", "admins", "audits"].includes(t.id),
-  );
-  const settingsTabs = tabs.filter((t) =>
-    ["customization", "admins", "audits"].includes(t.id),
-  );
+  // Main menu + grouped Settings menu (Branding, Payment API, Admins, Audit Logs)
+  const settingsTabIds = ["customization", "payments", "admins", "audits"];
+  const mainTabs = tabs.filter((t) => !settingsTabIds.includes(t.id));
+  const settingsTabs = tabs.filter((t) => settingsTabIds.includes(t.id));
 
   const tabRoutes: Record<string, string> = {
     analytics: "/dashboard",
@@ -1870,6 +1872,7 @@ export default function AdminDashboard({
     referrers: "/referrers",
     reports: "/reports",
     customization: "/customize",
+    payments: "/payments",
     admins: "/admins",
     audits: "/logs",
   };
@@ -1877,10 +1880,10 @@ export default function AdminDashboard({
   // Sidebar UI state: collapse/expand (desktop icon rail) + mobile drawer
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  // Settings submenu (Branding, Admins, Database, Audit Logs) — open by
+  // Settings submenu (Branding, Payment API, Admins, Audit Logs) — open by
   // default when landing directly on one of its pages.
   const [settingsOpen, setSettingsOpen] = useState(
-    ["customization", "admins", "audits"].includes(getInitialTab()),
+    settingsTabIds.includes(getInitialTab()),
   );
   // Shop guest-scan QR modal
   const [qrModalShop, setQrModalShop] = useState<Shop | null>(null);
@@ -1910,7 +1913,7 @@ export default function AdminDashboard({
   // loop pauses while a modal / QR dialog is open or the tab is hidden.
   const adminLive = useLiveRefresh(refreshLive, {
     intervalMs: 2000,
-    enabled: activeTab !== "customization",
+    enabled: activeTab !== "customization" && activeTab !== "payments",
     pause: shopModalOpen || cardModalOpen || !!qrModalShop || joinQrOpen,
   });
 
@@ -1964,13 +1967,13 @@ export default function AdminDashboard({
     const route = tabRoutes[tabId] || "/dashboard";
     navigate(route);
     setActiveTab(tabId as typeof activeTab);
-    if (["customization", "admins", "audits"].includes(tabId)) {
+    if (settingsTabIds.includes(tabId)) {
       setSettingsOpen(true);
     }
     setMobileNavOpen(false);
   };
 
-  const settingsActive = ["customization", "admins", "audits"].includes(activeTab);
+  const settingsActive = settingsTabIds.includes(activeTab);
 
   const handleSettingsToggle = () => {
     if (sidebarCollapsed) {
@@ -3060,7 +3063,11 @@ export default function AdminDashboard({
         )}
 
         {/* --- TAB: REFERRALS, CREDITS & PAYOUTS --- */}
-        {activeTab === "referrers" && <ReferralsPanel />}
+        {activeTab === "referrers" && (
+          <ReferralsPanel
+            onOpenPaymentSettings={!isManager ? () => handleTabClick("payments") : undefined}
+          />
+        )}
 
         {/* --- TAB: LEDGERS, FILTERS & PDF EXPORTS --- */}
         {activeTab === "reports" && (
@@ -3898,6 +3905,18 @@ export default function AdminDashboard({
               )}
             </div>
           )}
+
+        {/* --- TAB: PAYMENT API SETTINGS (PAWAPAY) --- */}
+        {activeTab === "payments" && !isManager && <PaymentApiSettings />}
+        {activeTab === "payments" && isManager && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-8 text-center">
+            <Shield className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+            <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">Administrator Access Required</h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Only administrators and super administrators can view or edit Payment API credentials.
+            </p>
+          </div>
+        )}
 
         {activeTab === "admins" && currentAdminRole === "super_admin" && (
           <div

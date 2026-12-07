@@ -194,6 +194,7 @@ function AppContent() {
       <Route path="/referrers" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
       <Route path="/reports" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
       <Route path="/customize" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
+      <Route path="/payments" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
       <Route path="/logs" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
       <Route path="/scan" element={<CustomerPortal />} />
       <Route path="/join" element={<SelfRegistrationPage />} />

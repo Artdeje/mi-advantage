@@ -15,7 +15,12 @@ import type { Express, Request, Response } from "express";
 import { getPool, poolQuery, uid, dbErrorMessage, isDbConnectionError } from "./db";
 import { createLockoutTracker, createRateLimiter, clientIpOf, timingSafeEqualStr } from "./security";
 import {
-  getPawapayConfig,
+  loadPawapayConfig,
+  savePawapaySettings,
+  clearPawapayToken,
+  testPawapayConnection,
+  hasActivePawapayToken,
+  normalizePawapayEnv,
   PawapayError,
   newPayoutUuid,
   predictProvider,
@@ -442,11 +447,11 @@ function requireStaff(req: Request, res: Response): boolean {
   return true;
 }
 
-function requireAdminOnly(req: Request, res: Response): boolean {
+function requireAdminOnly(req: Request, res: Response, message = "Only administrators can change these settings."): boolean {
   if (!requireStaff(req, res)) return false;
   const role = (req as any).session?.adminRole || "admin";
   if (role === "manager") {
-    res.status(403).json({ error: "Only administrators can change referral rate settings." });
+    res.status(403).json({ error: message });
     return false;
   }
   return true;
@@ -481,6 +486,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const NOT_FOUND_GRACE_MS = 3 * 60_000;
 const pawapayIpLimit = createRateLimiter({ windowMs: 60_000, max: 120 });
 const payoutInitLimit = createRateLimiter({ windowMs: 60_000, max: 20 });
+const paymentSettingsLimit = createRateLimiter({ windowMs: 60_000, max: 20 });
 
 let payoutSchemaReady: Promise<void> | null = null;
 export function ensurePayoutSchema(): Promise<void> {
@@ -595,7 +601,8 @@ async function applyPayoutStatus(row: Row, st: Awaited<ReturnType<typeof checkPa
 
 /** Polls PawaPay for every still-processing payout (webhook safety net). */
 export async function reconcilePendingPayouts(limit = 25): Promise<number> {
-  if (!getPawapayConfig().configured) return 0;
+  const cfg = await loadPawapayConfig();
+  if (!hasActivePawapayToken(cfg)) return 0;
   await ensurePayoutSchema();
   const [rows]: any = await poolQuery(
     "SELECT * FROM referral_payouts WHERE status = 'processing' AND pawapay_id IS NOT NULL ORDER BY created_at ASC LIMIT ?",
@@ -850,19 +857,120 @@ export function registerReferralRoutes(app: Express) {
   });
 
 
+  // ---- Admin / Super Admin only: Payment API settings (PawaPay v2) ----
+  app.get("/api/db/settings/payment", async (req, res) => {
+    if (!requireAdminOnly(req, res, "Only administrators can view Payment API settings.")) return;
+    try {
+      const cfg = await loadPawapayConfig(true);
+      res.json(cfg);
+    } catch (err: any) { fail(res, err); }
+  });
+
+  app.put("/api/db/settings/payment", async (req, res) => {
+    if (!requireAdminOnly(req, res, "Only administrators can update Payment API settings.")) return;
+    const rl = paymentSettingsLimit.check(clientIpOf(req));
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Too many requests. Try again in ${rl.retryAfterSec}s.` });
+      return;
+    }
+    try {
+      const rawEnv = String(req.body?.env || "").trim().toLowerCase();
+      if (rawEnv !== "sandbox" && rawEnv !== "live") {
+        res.status(400).json({ error: "Environment must be either 'sandbox' or 'live'." });
+        return;
+      }
+      const enabled = req.body?.enabled !== false;
+      const apiToken = typeof req.body?.api_token === "string" ? req.body.api_token : undefined;
+      const customerMessage = typeof req.body?.customer_message === "string" ? req.body.customer_message : undefined;
+      const actor = staffActor(req);
+      const { config, tokenUpdated } = await savePawapaySettings({
+        env: normalizePawapayEnv(rawEnv),
+        enabled,
+        apiToken,
+        customerMessage,
+        updatedBy: actor.label,
+      });
+      // Never log the raw token value!
+      await audit(
+        "Payment API Settings Updated",
+        "Admin",
+        actor.email,
+        `Updated PawaPay settings: env=${config.env}, enabled=${config.enabled ? "yes" : "no"}, token=${tokenUpdated ? `updated (${config.tokenHint})` : "unchanged"}, message="${config.customerMessage}" — by ${actor.label}.`,
+      );
+      res.json({ ok: true, tokenUpdated, settings: config });
+    } catch (err: any) { pawapayFail(res, err); }
+  });
+
+  app.delete("/api/db/settings/payment/token", async (req, res) => {
+    if (!requireAdminOnly(req, res, "Only administrators can remove Payment API credentials.")) return;
+    const rl = paymentSettingsLimit.check(clientIpOf(req));
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Too many requests. Try again in ${rl.retryAfterSec}s.` });
+      return;
+    }
+    try {
+      const actor = staffActor(req);
+      const config = await clearPawapayToken(actor.label);
+      await audit(
+        "Payment API Token Removed",
+        "Admin",
+        actor.email,
+        `Cleared dashboard-saved PawaPay API token (fallback active: ${config.source}) — by ${actor.label}.`,
+      );
+      res.json({ ok: true, settings: config });
+    } catch (err: any) { fail(res, err); }
+  });
+
+  app.post("/api/db/settings/payment/test", async (req, res) => {
+    if (!requireAdminOnly(req, res, "Only administrators can test Payment API credentials.")) return;
+    const rl = paymentSettingsLimit.check(clientIpOf(req));
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Too many requests. Try again in ${rl.retryAfterSec}s.` });
+      return;
+    }
+    try {
+      const rawEnv = typeof req.body?.env === "string" && req.body.env.trim() ? req.body.env.trim().toLowerCase() : undefined;
+      if (rawEnv && rawEnv !== "sandbox" && rawEnv !== "live") {
+        res.status(400).json({ error: "Environment must be either 'sandbox' or 'live'." });
+        return;
+      }
+      const apiToken = typeof req.body?.api_token === "string" && req.body.api_token.trim() ? req.body.api_token : undefined;
+      const result = await testPawapayConnection({
+        apiToken,
+        env: rawEnv ? normalizePawapayEnv(rawEnv) : undefined,
+      });
+      res.json(result);
+    } catch (err: any) { pawapayFail(res, err); }
+  });
+
   // ---- PawaPay: connection status (configured? sandbox/live? providers? wallet balance) ----
   app.get("/api/db/referrals/pawapay/status", async (req, res) => {
     if (!requireStaff(req, res)) return;
-    const cfg = getPawapayConfig();
-    if (!cfg.configured) { res.json({ configured: false, env: cfg.env, providers: [], balances: [] }); return; }
     try {
+      const cfg = await loadPawapayConfig();
+      if (!cfg.configured) {
+        res.json({
+          configured: false,
+          enabled: cfg.enabled,
+          hasSavedToken: cfg.hasSavedToken,
+          env: cfg.env,
+          source: cfg.source,
+          providers: [],
+          balances: [],
+        });
+        return;
+      }
       const [providers, balances] = await Promise.all([
         getRwandaPayoutProviders().catch((e: any) => { throw e; }),
         getWalletBalances(),
       ]);
-      res.json({ configured: true, env: cfg.env, providers, balances });
+      res.json({ configured: true, enabled: cfg.enabled, env: cfg.env, source: cfg.source, providers, balances });
     } catch (err: any) {
-      if (err instanceof PawapayError) { res.json({ configured: true, env: cfg.env, providers: [], balances: [], error: err.message }); return; }
+      if (err instanceof PawapayError) {
+        const cfg = await loadPawapayConfig().catch(() => ({ env: "sandbox" as const, enabled: true, source: "none" as const }));
+        res.json({ configured: true, enabled: cfg.enabled, env: cfg.env, source: cfg.source, providers: [], balances: [], error: err.message });
+        return;
+      }
       fail(res, err);
     }
   });
@@ -870,10 +978,14 @@ export function registerReferralRoutes(app: Express) {
   // ---- PawaPay: validate a phone number + predict its mobile-money provider ----
   app.post("/api/db/referrals/pawapay/predict", async (req, res) => {
     if (!requireStaff(req, res)) return;
-    if (!getPawapayConfig().configured) { res.status(503).json({ error: "PawaPay is not configured on the server." }); return; }
-    const phone = normalizeRwandaMsisdn(req.body?.phone);
-    if (phone.length < 11) { res.status(400).json({ error: "Enter a valid Rwandan mobile number (e.g. 0788 123 456)." }); return; }
     try {
+      const cfg = await loadPawapayConfig();
+      if (!cfg.configured) {
+        res.status(503).json({ error: cfg.enabled ? "PawaPay is not configured. Add your API token under Settings → Payment API." : "PawaPay payouts are currently paused under Settings → Payment API." });
+        return;
+      }
+      const phone = normalizeRwandaMsisdn(req.body?.phone);
+      if (phone.length < 11) { res.status(400).json({ error: "Enter a valid Rwandan mobile number (e.g. 0788 123 456)." }); return; }
       const p = await predictProvider(phone);
       if (p.country !== "RWA") { res.status(400).json({ error: "Only Rwandan (RWF) mobile-money numbers are supported." }); return; }
       res.json({ phone: p.phoneNumber, provider: p.provider });
@@ -885,9 +997,14 @@ export function registerReferralRoutes(app: Express) {
     if (!requireStaff(req, res)) return;
     const ipCheck = payoutInitLimit.check(clientIpOf(req));
     if (!ipCheck.allowed) { res.status(429).json({ error: `Too many payout requests. Try again in ${ipCheck.retryAfterSec}s.` }); return; }
-    const cfg = getPawapayConfig();
-    if (!cfg.configured) {
-      res.status(503).json({ error: "PawaPay is not configured. Set PAWAPAY_API_TOKEN (and PAWAPAY_ENV) on the server." }); return;
+    const cfg = await loadPawapayConfig().catch(() => null);
+    if (!cfg || !cfg.configured) {
+      res.status(503).json({
+        error: cfg && !cfg.enabled
+          ? "PawaPay payouts are currently paused. Enable them under Settings → Payment API."
+          : "PawaPay is not configured. Add your API token under Settings → Payment API.",
+      });
+      return;
     }
     const referrerId = String(req.body?.referrer_id || "");
     const credits = Number(req.body?.credits);
@@ -962,7 +1079,7 @@ export function registerReferralRoutes(app: Express) {
       let message = "";
       try {
         const init = await initiatePayout({
-          payoutId: pawapayId, amountRwf: amount, phoneNumber, provider, message: "Mi Advantage Referral",
+          payoutId: pawapayId, amountRwf: amount, phoneNumber, provider, message: cfg.customerMessage,
         });
         if (init.outcome === "REJECTED") {
           const reason = init.failureMessage || init.failureCode || "Rejected by PawaPay.";
@@ -1022,7 +1139,11 @@ export function registerReferralRoutes(app: Express) {
       const row = rows[0];
       if (!row) { res.status(404).json({ error: "Payout not found." }); return; }
       if (row.status !== "processing" || !row.pawapay_id) { res.json({ ok: true, status: row.status }); return; }
-      if (!getPawapayConfig().configured) { res.status(503).json({ error: "PawaPay is not configured on the server." }); return; }
+      const cfg = await loadPawapayConfig();
+      if (!hasActivePawapayToken(cfg)) {
+        res.status(503).json({ error: "PawaPay is not configured. Add your API token under Settings → Payment API." });
+        return;
+      }
       const outcome = await applyPayoutStatus(row, await checkPayoutStatus(String(row.pawapay_id)));
       res.json({ ok: true, status: outcome });
     } catch (err: any) { pawapayFail(res, err); }
@@ -1034,8 +1155,10 @@ export function registerReferralRoutes(app: Express) {
     if (!ipCheck.allowed) { res.status(429).json({ error: "Too many requests." }); return; }
     const pawapayId = String(req.body?.payoutId || "");
     // Always 200 so PawaPay does not retry forever for ids we do not know.
-    if (!UUID_RE.test(pawapayId) || !getPawapayConfig().configured) { res.json({ ok: true }); return; }
+    if (!UUID_RE.test(pawapayId)) { res.json({ ok: true }); return; }
     try {
+      const cfg = await loadPawapayConfig();
+      if (!hasActivePawapayToken(cfg)) { res.json({ ok: true }); return; }
       await ensurePayoutSchema();
       const [rows]: any = await poolQuery("SELECT * FROM referral_payouts WHERE pawapay_id = ? LIMIT 1", [pawapayId]);
       if (rows[0] && rows[0].status === "processing") {

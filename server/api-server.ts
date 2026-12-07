@@ -1199,7 +1199,7 @@ app.get("/api/db/test", async (req, res) => {
       const { error } = await db.from(t).select("id", { head: true, count: "exact" });
       tableStatus[t] = !error;
     }
-    for (const t of ["referral_rewards", "referral_payouts"]) {
+    for (const t of ["referral_rewards", "referral_payouts", "payment_settings"]) {
       try {
         await poolQuery(`SELECT 1 FROM \`${t}\` LIMIT 1`);
         tableStatus[t] = true;
