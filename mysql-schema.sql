@@ -178,7 +178,15 @@ CREATE TABLE IF NOT EXISTS referral_payouts (
     reference VARCHAR(255) DEFAULT '',
     note VARCHAR(500) DEFAULT '',
     paid_by VARCHAR(255) DEFAULT '',
+    status VARCHAR(20) NOT NULL DEFAULT 'completed',
+    pawapay_id VARCHAR(64) NULL,
+    provider VARCHAR(40) NOT NULL DEFAULT '',
+    phone VARCHAR(30) NOT NULL DEFAULT '',
+    provider_txn_id VARCHAR(100) NOT NULL DEFAULT '',
+    provider_status VARCHAR(30) NOT NULL DEFAULT '',
+    failure_reason VARCHAR(500) NOT NULL DEFAULT '',
     created_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
+    UNIQUE KEY uq_payouts_pawapay (pawapay_id),
     INDEX idx_payouts_referrer (referrer_id),
     FOREIGN KEY (referrer_id) REFERENCES customers(id) ON UPDATE CASCADE ON DELETE CASCADE
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

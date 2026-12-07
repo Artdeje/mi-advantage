@@ -1799,26 +1799,32 @@ export default function AdminDashboard({
 
   const pieChartData = getPieData();
 
-  // 6. Histogram of sales (Distribution of transaction price ranges)
+  // 6. Histogram of sales (Distribution of transaction price ranges).
+  // Uses finer price bands so bars reflect the real spread of transactions,
+  // and also tracks the revenue per band so bar heights are meaningful even
+  // when several bands hold the same number of transactions.
   const getSalesHistogram = () => {
-    const histogram = [
-      { range: "0-10k RWF", count: 0 },
-      { range: "10k-50k RWF", count: 0 },
-      { range: "50k-100k RWF", count: 0 },
-      { range: "100k+ RWF", count: 0 },
+    const bands = [
+      { range: "0-10k", max: 10000 },
+      { range: "10-25k", max: 25000 },
+      { range: "25-50k", max: 50000 },
+      { range: "50-75k", max: 75000 },
+      { range: "75-100k", max: 100000 },
+      { range: "100-150k", max: 150000 },
+      { range: "150k+", max: Infinity },
     ];
+    const histogram = bands.map((b) => ({
+      range: b.range,
+      count: 0,
+      revenue: 0,
+    }));
 
     sales.forEach((s) => {
-      const amt = s.amount_before_discount;
-      if (amt <= 10000) {
-        histogram[0].count += 1;
-      } else if (amt <= 50000) {
-        histogram[1].count += 1;
-      } else if (amt <= 100000) {
-        histogram[2].count += 1;
-      } else {
-        histogram[3].count += 1;
-      }
+      const amt = Number(s.amount_before_discount) || 0;
+      const idx = bands.findIndex((b) => amt <= b.max);
+      const i = idx === -1 ? bands.length - 1 : idx;
+      histogram[i].count += 1;
+      histogram[i].revenue += Number(s.final_amount) || 0;
     });
 
     return histogram;
@@ -2658,17 +2664,30 @@ export default function AdminDashboard({
                 </div>
               </div>
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-6">
-                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider mb-4">Price Range Distribution</h3>
+                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">Price Range Distribution</h3>
+                <p className="text-[10px] text-slate-400 mb-3 mt-0.5">Transactions (left axis) · Net revenue in RWF (right axis)</p>
                 <div className="h-64 w-full text-xs font-semibold">
+                  {sales.length === 0 ? (
+                    <div className="h-full flex items-center justify-center text-slate-400 font-semibold text-xs">No transaction history.</div>
+                  ) : (
                   <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={histogramData} margin={{ left: -25 }}>
+                    <BarChart data={histogramData} margin={{ top: 8, right: 0, left: -18, bottom: 0 }} barCategoryGap="18%" barGap={2}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
-                      <XAxis dataKey="range" stroke="#64748b" fontSize={9} tickLine={false} />
-                      <YAxis stroke="#64748b" fontSize={10} tickLine={false} />
-                      <Tooltip contentStyle={{ backgroundColor: "#fff", borderColor: "#e2e8f0", borderRadius: "12px", color: "#1e293b" }} />
-                      <Bar dataKey="count" fill="#3b82f6" name="Transactions Count" radius={[4, 4, 0, 0]} />
+                      <XAxis dataKey="range" stroke="#64748b" fontSize={9} tickLine={false} interval={0} angle={-30} textAnchor="end" height={44} />
+                      <YAxis yAxisId="count" stroke="#3b82f6" fontSize={10} tickLine={false} allowDecimals={false} domain={[0, (max: number) => Math.max(1, Math.ceil(max * 1.15))]} />
+                      <YAxis yAxisId="revenue" orientation="right" stroke="#059669" fontSize={10} tickLine={false} width={38} tickFormatter={(v: number) => (v >= 1000000 ? `${(v / 1000000).toFixed(1)}M` : `${Math.round(v / 1000)}k`)} domain={[0, (max: number) => Math.max(1, Math.ceil(max * 1.15))]} />
+                      <Tooltip
+                        cursor={{ fill: "rgba(148,163,184,0.12)" }}
+                        contentStyle={{ backgroundColor: "#fff", borderColor: "#e2e8f0", borderRadius: "12px", color: "#1e293b" }}
+                        formatter={(v, name) => name === "Net Revenue" ? [`${Number(v).toLocaleString()} RWF`, name] : [Number(v).toLocaleString(), name]}
+                        labelFormatter={(l) => `${l} RWF`}
+                      />
+                      <Legend wrapperStyle={{ paddingTop: "4px", fontSize: "10px" }} />
+                      <Bar yAxisId="count" dataKey="count" fill="#3b82f6" name="Transactions" radius={[4, 4, 0, 0]} minPointSize={2} maxBarSize={28} />
+                      <Bar yAxisId="revenue" dataKey="revenue" fill="#059669" name="Net Revenue" radius={[4, 4, 0, 0]} minPointSize={2} maxBarSize={28} />
                     </BarChart>
                   </ResponsiveContainer>
+                  )}
                 </div>
               </div>
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-6">

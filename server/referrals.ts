@@ -14,6 +14,16 @@
 import type { Express, Request, Response } from "express";
 import { getPool, poolQuery, uid, dbErrorMessage, isDbConnectionError } from "./db";
 import { createLockoutTracker, createRateLimiter, clientIpOf, timingSafeEqualStr } from "./security";
+import {
+  getPawapayConfig,
+  PawapayError,
+  newPayoutUuid,
+  predictProvider,
+  initiatePayout,
+  checkPayoutStatus,
+  getWalletBalances,
+  getRwandaPayoutProviders,
+} from "./pawapay";
 
 const referralPinIpLimit = createRateLimiter({ windowMs: 60_000, max: 15 });
 const referralPinLockout = createLockoutTracker({ maxFailures: 5, lockoutMs: 15 * 60_000 });
@@ -359,23 +369,29 @@ async function buildLedgers(opts?: { code?: string; from?: unknown; to?: unknown
     const l = get(code);
     const credits = Number(p.credits);
     const amountRwf = Number(p.amount_rwf);
-    l.paid_rwf += amountRwf;
+    // Failed mobile-money payouts are shown in the log for audit but never count as paid.
+    const counted = p.status !== "failed";
+    if (counted) l.paid_rwf += amountRwf;
 
     if (bounds.inRange(p.created_at)) {
       const entry = {
         ...p,
+        status: p.status || "completed",
         credits,
         amount_rwf: amountRwf,
         referrer_code: l.code,
         referrer_name: l.name || l.code,
         referrer_phone: l.phone || "",
       };
+      delete (entry as Row).pawapay_id; // internal reference — not needed by the UI
       l.payouts.push(entry);
       allPayouts.push(entry);
-      l.period_paid_credits += credits;
-      l.period_paid_rwf += amountRwf;
-      const b = touchDay(dayKey(p.created_at));
-      if (b) b.paid_rwf += amountRwf;
+      if (counted) {
+        l.period_paid_credits += credits;
+        l.period_paid_rwf += amountRwf;
+        const b = touchDay(dayKey(p.created_at));
+        if (b) b.paid_rwf += amountRwf;
+      }
     }
   }
 
@@ -453,7 +469,169 @@ function fail(res: Response, err: any) {
   res.status(500).json({ error: "Internal server error." });
 }
 
+
+// ============================================================
+// PawaPay mobile-money payouts
+//   Flow: reserve FIFO rewards (status 'paid' + payout row 'processing')
+//         -> call PawaPay -> final status via callback / polling reconcile.
+//   FAILED/REJECTED payouts release the reserved rewards back to the
+//   referrer's balance, so money is never lost or double-counted.
+// ============================================================
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NOT_FOUND_GRACE_MS = 3 * 60_000;
+const pawapayIpLimit = createRateLimiter({ windowMs: 60_000, max: 120 });
+const payoutInitLimit = createRateLimiter({ windowMs: 60_000, max: 20 });
+
+let payoutSchemaReady: Promise<void> | null = null;
+export function ensurePayoutSchema(): Promise<void> {
+  if (!payoutSchemaReady) {
+    payoutSchemaReady = (async () => {
+      const cols: [string, string][] = [
+        ["status", "VARCHAR(20) NOT NULL DEFAULT 'completed'"],
+        ["pawapay_id", "VARCHAR(64) NULL"],
+        ["provider", "VARCHAR(40) NOT NULL DEFAULT ''"],
+        ["phone", "VARCHAR(30) NOT NULL DEFAULT ''"],
+        ["provider_txn_id", "VARCHAR(100) NOT NULL DEFAULT ''"],
+        ["provider_status", "VARCHAR(30) NOT NULL DEFAULT ''"],
+        ["failure_reason", "VARCHAR(500) NOT NULL DEFAULT ''"],
+      ];
+      const [have]: any = await poolQuery(
+        "SELECT COLUMN_NAME AS c FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'referral_payouts'",
+      );
+      const existing = new Set((have as Row[]).map((r) => String(r.c).toLowerCase()));
+      for (const [name, def] of cols) {
+        if (!existing.has(name)) {
+          try { await poolQuery(`ALTER TABLE referral_payouts ADD COLUMN \`${name}\` ${def}`); }
+          catch (e: any) { if (e?.code !== "ER_DUP_FIELDNAME") throw e; }
+        }
+      }
+      const [idx]: any = await poolQuery(
+        "SELECT 1 FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'referral_payouts' AND INDEX_NAME = 'uq_payouts_pawapay' LIMIT 1",
+      );
+      if (!(idx as Row[]).length) {
+        try { await poolQuery("ALTER TABLE referral_payouts ADD UNIQUE KEY uq_payouts_pawapay (pawapay_id)"); }
+        catch (e: any) { if (e?.code !== "ER_DUP_KEYNAME") throw e; }
+      }
+    })().catch((e) => { payoutSchemaReady = null; throw e; });
+  }
+  return payoutSchemaReady;
+}
+
+/** Normalises a Rwandan number typed locally (078…, +250…, 250…) to digits with country code. */
+export function normalizeRwandaMsisdn(raw: unknown): string {
+  let d = String(raw ?? "").replace(/\D+/g, "");
+  if (d.startsWith("00")) d = d.slice(2);
+  if (d.startsWith("250")) return d;
+  if (d.length === 10 && d.startsWith("0")) return "250" + d.slice(1);
+  if (d.length === 9) return "250" + d;
+  return d;
+}
+
+type PayoutOutcome = "completed" | "failed" | "processing";
+
+async function releaseFailedPayout(payoutId: string, reason: string, providerStatus: string, txnId = ""): Promise<boolean> {
+  let conn: any;
+  try {
+    conn = await getPool().getConnection();
+    await conn.beginTransaction();
+    const [upd]: any = await conn.query(
+      "UPDATE referral_payouts SET status = 'failed', provider_status = ?, failure_reason = ?, provider_txn_id = ? WHERE id = ? AND status = 'processing'",
+      [providerStatus.slice(0, 30), reason.slice(0, 500), txnId.slice(0, 100), payoutId],
+    );
+    if (!upd.affectedRows) { await conn.rollback(); return false; }
+    await conn.query(
+      "UPDATE referral_rewards SET status = 'earned', payout_id = NULL, paid_at = NULL WHERE payout_id = ? AND status = 'paid'",
+      [payoutId],
+    );
+    await conn.commit();
+    return true;
+  } catch (e) {
+    try { await conn?.rollback(); } catch { /* ignore */ }
+    throw e;
+  } finally { conn?.release(); }
+}
+
+/** Applies a PawaPay status lookup to the local payout row. Idempotent. */
+async function applyPayoutStatus(row: Row, st: Awaited<ReturnType<typeof checkPayoutStatus>>): Promise<PayoutOutcome> {
+  const payoutId = String(row.id);
+  const log = async (action: string, details: string) =>
+    audit(action, "System", "pawapay", details, { customer_id: row.referrer_id });
+
+  if (st.lookup === "UNKNOWN") return "processing";
+
+  if (st.lookup === "NOT_FOUND") {
+    const age = Date.now() - new Date(row.created_at).getTime();
+    if (age < NOT_FOUND_GRACE_MS) return "processing"; // initiation may still be in flight
+    if (await releaseFailedPayout(payoutId, "Payout never reached PawaPay.", "NOT_FOUND")) {
+      await log("Referral Payout Failed", `PawaPay payout ${row.amount_rwf} RWF to ${row.phone} never reached PawaPay — credits returned to the referrer's balance.`);
+    }
+    return "failed";
+  }
+
+  const status = String(st.status || "");
+  if (status === "COMPLETED") {
+    const [upd]: any = await poolQuery(
+      "UPDATE referral_payouts SET status = 'completed', provider_status = 'COMPLETED', provider_txn_id = ?, reference = CASE WHEN reference = '' THEN ? ELSE reference END WHERE id = ? AND status = 'processing'",
+      [String(st.providerTransactionId || "").slice(0, 100), String(st.providerTransactionId || "").slice(0, 255), payoutId],
+    );
+    if (upd.affectedRows) {
+      await log("Referral Payout Completed", `PawaPay delivered ${row.amount_rwf} RWF to ${row.phone} (${row.provider}) — txn ${st.providerTransactionId || "n/a"}.`);
+    }
+    return "completed";
+  }
+  if (status === "FAILED") {
+    const reason = st.failureMessage || st.failureCode || "Payout failed at the mobile-money provider.";
+    if (await releaseFailedPayout(payoutId, reason, "FAILED", String(st.providerTransactionId || ""))) {
+      await log("Referral Payout Failed", `PawaPay payout ${row.amount_rwf} RWF to ${row.phone} failed: ${reason} — credits returned to the referrer's balance.`);
+    }
+    return "failed";
+  }
+  // ACCEPTED / PROCESSING / ENQUEUED / IN_RECONCILIATION → keep waiting
+  if (status && status !== row.provider_status) {
+    await poolQuery("UPDATE referral_payouts SET provider_status = ? WHERE id = ? AND status = 'processing'", [status.slice(0, 30), payoutId]);
+  }
+  return "processing";
+}
+
+/** Polls PawaPay for every still-processing payout (webhook safety net). */
+export async function reconcilePendingPayouts(limit = 25): Promise<number> {
+  if (!getPawapayConfig().configured) return 0;
+  await ensurePayoutSchema();
+  const [rows]: any = await poolQuery(
+    "SELECT * FROM referral_payouts WHERE status = 'processing' AND pawapay_id IS NOT NULL ORDER BY created_at ASC LIMIT ?",
+    [limit],
+  );
+  let resolved = 0;
+  await Promise.allSettled(
+    (rows as Row[]).map(async (row) => {
+      const out = await applyPayoutStatus(row, await checkPayoutStatus(String(row.pawapay_id)));
+      if (out !== "processing") resolved++;
+    }),
+  );
+  return resolved;
+}
+
+let reconcileTimer: NodeJS.Timeout | null = null;
+function startPayoutReconciler() {
+  if (reconcileTimer) return;
+  reconcileTimer = setInterval(() => {
+    reconcilePendingPayouts().catch((e) => console.error("Payout reconcile failed:", e?.message || e));
+  }, 2 * 60_000);
+  reconcileTimer.unref?.();
+}
+
+function pawapayFail(res: Response, err: any) {
+  if (err instanceof PawapayError) {
+    const code = err.status === 401 || err.status === 403 ? 502 : err.status === 429 ? 429 : err.status >= 400 && err.status < 500 ? 400 : 502;
+    res.status(code).json({ error: err.message });
+    return;
+  }
+  fail(res, err);
+}
+
 export function registerReferralRoutes(app: Express) {
+  startPayoutReconciler();
+
   // ---- Member (public: card code + activation PIN, rate-limited + lockout) ----
   app.post("/api/db/auth/referrals", async (req, res) => {
     const ipCheck = referralPinIpLimit.check(clientIpOf(req));
@@ -499,12 +677,13 @@ export function registerReferralRoutes(app: Express) {
           paid_at: r.paid_at,
           registered_at: r.registered_at,
         })),
-        payouts: (l?.payouts || []).map((p) => ({
+        payouts: (l?.payouts || []).filter((p) => p.status !== "failed").map((p) => ({
           id: p.id,
           credits: p.credits,
           amount_rwf: p.amount_rwf,
           method: p.method,
           reference: p.reference || "",
+          status: p.status,
           created_at: p.created_at,
         })),
       });
@@ -516,6 +695,7 @@ export function registerReferralRoutes(app: Express) {
     if (!requireStaff(req, res)) return;
     try {
       await safeSettle();
+      await reconcilePendingPayouts(10).catch(() => undefined);
       const {
         settings,
         filter,
@@ -564,7 +744,8 @@ export function registerReferralRoutes(app: Express) {
           waiting: periodWaiting,
           earned_credits: sum((l) => l.period_earned_credits),
           earned_rwf: sum((l) => l.period_earned_rwf),
-          payouts_count: allPayouts.length,
+          payouts_count: allPayouts.filter((p) => p.status !== "failed").length,
+          payouts_pending: allPayouts.filter((p) => p.status === "processing").length,
           paid_credits: sum((l) => l.period_paid_credits),
           paid_rwf: sum((l) => l.period_paid_rwf),
           // Always reflect the real live unpaid balance owed across referrers
@@ -620,6 +801,9 @@ export function registerReferralRoutes(app: Express) {
     if (!referrerId || !Number.isInteger(credits) || credits <= 0) {
       res.status(400).json({ error: "referrer_id and a positive whole number of credits are required." }); return;
     }
+    if (method.toLowerCase() === "pawapay") {
+      res.status(400).json({ error: "Use the PawaPay payout action to send mobile-money payouts." }); return;
+    }
     let conn: any;
     try {
       conn = await getPool().getConnection();
@@ -663,6 +847,205 @@ export function registerReferralRoutes(app: Express) {
       try { await conn?.rollback(); } catch { /* ignore */ }
       fail(res, err);
     } finally { conn?.release(); }
+  });
+
+
+  // ---- PawaPay: connection status (configured? sandbox/live? providers? wallet balance) ----
+  app.get("/api/db/referrals/pawapay/status", async (req, res) => {
+    if (!requireStaff(req, res)) return;
+    const cfg = getPawapayConfig();
+    if (!cfg.configured) { res.json({ configured: false, env: cfg.env, providers: [], balances: [] }); return; }
+    try {
+      const [providers, balances] = await Promise.all([
+        getRwandaPayoutProviders().catch((e: any) => { throw e; }),
+        getWalletBalances(),
+      ]);
+      res.json({ configured: true, env: cfg.env, providers, balances });
+    } catch (err: any) {
+      if (err instanceof PawapayError) { res.json({ configured: true, env: cfg.env, providers: [], balances: [], error: err.message }); return; }
+      fail(res, err);
+    }
+  });
+
+  // ---- PawaPay: validate a phone number + predict its mobile-money provider ----
+  app.post("/api/db/referrals/pawapay/predict", async (req, res) => {
+    if (!requireStaff(req, res)) return;
+    if (!getPawapayConfig().configured) { res.status(503).json({ error: "PawaPay is not configured on the server." }); return; }
+    const phone = normalizeRwandaMsisdn(req.body?.phone);
+    if (phone.length < 11) { res.status(400).json({ error: "Enter a valid Rwandan mobile number (e.g. 0788 123 456)." }); return; }
+    try {
+      const p = await predictProvider(phone);
+      if (p.country !== "RWA") { res.status(400).json({ error: "Only Rwandan (RWF) mobile-money numbers are supported." }); return; }
+      res.json({ phone: p.phoneNumber, provider: p.provider });
+    } catch (err: any) { pawapayFail(res, err); }
+  });
+
+  // ---- Admin & Manager: Send a payout directly to the referrer's mobile money via PawaPay ----
+  app.post("/api/db/referrals/payouts/pawapay", async (req, res) => {
+    if (!requireStaff(req, res)) return;
+    const ipCheck = payoutInitLimit.check(clientIpOf(req));
+    if (!ipCheck.allowed) { res.status(429).json({ error: `Too many payout requests. Try again in ${ipCheck.retryAfterSec}s.` }); return; }
+    const cfg = getPawapayConfig();
+    if (!cfg.configured) {
+      res.status(503).json({ error: "PawaPay is not configured. Set PAWAPAY_API_TOKEN (and PAWAPAY_ENV) on the server." }); return;
+    }
+    const referrerId = String(req.body?.referrer_id || "");
+    const credits = Number(req.body?.credits);
+    const note = String(req.body?.note || "").slice(0, 500);
+    if (!referrerId || !Number.isInteger(credits) || credits <= 0) {
+      res.status(400).json({ error: "referrer_id and a positive whole number of credits are required." }); return;
+    }
+
+    let conn: any;
+    try {
+      await ensurePayoutSchema();
+      const [custRows]: any = await poolQuery("SELECT id, name, qr_code, phone FROM customers WHERE id = ? LIMIT 1", [referrerId]);
+      const referrer = custRows[0];
+      if (!referrer) { res.status(404).json({ error: "Referrer not found." }); return; }
+
+      // 1. Validate number + provider with PawaPay BEFORE reserving any credits.
+      const rawPhone = normalizeRwandaMsisdn(req.body?.phone || referrer.phone);
+      if (rawPhone.length < 11) { res.status(400).json({ error: "This referrer has no valid mobile-money number. Enter one in the payout form." }); return; }
+      const predicted = await predictProvider(rawPhone);
+      if (predicted.country !== "RWA") { res.status(400).json({ error: "Only Rwandan (RWF) mobile-money numbers are supported." }); return; }
+      const requested = String(req.body?.provider || "").trim().toUpperCase();
+      const provider = /^[A-Z_]+_RWA$/.test(requested) ? requested : predicted.provider;
+      const phoneNumber = predicted.phoneNumber;
+
+      // 2. Reserve the oldest unpaid rewards (FIFO) inside a locked transaction.
+      conn = await getPool().getConnection();
+      await conn.beginTransaction();
+      const [earned]: any = await conn.query(
+        "SELECT id, credits, credit_value_rwf FROM referral_rewards WHERE referrer_id = ? AND status = 'earned' ORDER BY earned_at ASC, id ASC FOR UPDATE",
+        [referrerId]);
+      const balance = (earned as Row[]).reduce((a, r) => a + Number(r.credits), 0);
+      if (credits > balance) {
+        await conn.rollback();
+        res.status(400).json({ error: `Payout of ${credits} credit(s) exceeds the available balance of ${balance}.` }); return;
+      }
+      let remaining = credits, amount = 0;
+      const ids: string[] = [];
+      for (const r of earned as Row[]) {
+        if (remaining <= 0) break;
+        if (Number(r.credits) > remaining) {
+          await conn.rollback();
+          res.status(400).json({ error: "Payout must cover whole rewards (reward sizes changed). Pay the full balance instead." }); return;
+        }
+        remaining -= Number(r.credits);
+        amount += Number(r.credits) * Number(r.credit_value_rwf);
+        ids.push(r.id);
+      }
+      if (amount <= 0) { await conn.rollback(); res.status(400).json({ error: "Nothing to pay out." }); return; }
+
+      const payoutId = uid("pay");
+      const pawapayId = newPayoutUuid();
+      const actor = staffActor(req);
+      await conn.query(
+        `INSERT INTO referral_payouts
+           (id, referrer_id, credits, amount_rwf, method, reference, note, paid_by, status, pawapay_id, provider, phone, provider_status)
+         VALUES (?,?,?,?,?,?,?,?, 'processing', ?,?,?, 'SUBMITTING')`,
+        [payoutId, referrerId, credits, amount, "pawapay", "", note, actor.label, pawapayId, provider, phoneNumber]);
+      await conn.query(
+        "UPDATE referral_rewards SET status = 'paid', payout_id = ?, paid_at = CURRENT_TIMESTAMP(3) WHERE id IN (?)",
+        [payoutId, ids]);
+      await conn.commit();
+      conn.release(); conn = null;
+
+      await audit(
+        "Referral Payout Initiated", "Admin", actor.email,
+        `Sending ${amount} RWF (${credits} credit(s)) to ${referrer.name} (${referrer.qr_code}) at ${phoneNumber} via PawaPay/${provider} [${cfg.env}] — initiated by ${actor.label}.`,
+        { customer_id: referrerId },
+      );
+
+      // 3. Call PawaPay. Anything uncertain stays 'processing' and is reconciled.
+      let outcome: PayoutOutcome = "processing";
+      let message = "";
+      try {
+        const init = await initiatePayout({
+          payoutId: pawapayId, amountRwf: amount, phoneNumber, provider, message: "Mi Advantage Referral",
+        });
+        if (init.outcome === "REJECTED") {
+          const reason = init.failureMessage || init.failureCode || "Rejected by PawaPay.";
+          await releaseFailedPayout(payoutId, reason, "REJECTED");
+          await audit("Referral Payout Failed", "System", "pawapay", `PawaPay rejected ${amount} RWF to ${phoneNumber}: ${reason} — credits returned to the referrer's balance.`, { customer_id: referrerId });
+          res.status(400).json({ error: `PawaPay rejected the payout: ${reason}`, payout_id: payoutId, status: "failed" });
+          return;
+        }
+        if (init.outcome === "UNKNOWN") {
+          const [rowRes]: any = await poolQuery("SELECT * FROM referral_payouts WHERE id = ?", [payoutId]);
+          outcome = await applyPayoutStatus(rowRes[0], await checkPayoutStatus(pawapayId));
+          message = "PawaPay did not confirm the request yet; the payout will be reconciled automatically.";
+        } else {
+          await poolQuery("UPDATE referral_payouts SET provider_status = 'ACCEPTED' WHERE id = ? AND status = 'processing'", [payoutId]);
+          message = "Payout accepted by PawaPay and is being delivered to the mobile-money wallet.";
+        }
+      } catch (err: any) {
+        // Auth failure etc.: nothing was sent, release the reservation.
+        if (err instanceof PawapayError) {
+          await releaseFailedPayout(payoutId, err.message, "ERROR");
+          res.status(err.status === 429 ? 429 : 502).json({ error: err.message, payout_id: payoutId, status: "failed" });
+          return;
+        }
+        throw err;
+      }
+
+      // Opportunistic quick status check so most payouts finish within this request.
+      if (outcome === "processing") {
+        await new Promise((r) => setTimeout(r, 1500));
+        const [rowRes]: any = await poolQuery("SELECT * FROM referral_payouts WHERE id = ?", [payoutId]);
+        if (rowRes[0]?.status === "processing") outcome = await applyPayoutStatus(rowRes[0], await checkPayoutStatus(pawapayId));
+        else outcome = rowRes[0]?.status as PayoutOutcome;
+      }
+      res.json({
+        ok: true,
+        payout_id: payoutId,
+        status: outcome,
+        credits,
+        amount_rwf: amount,
+        phone: phoneNumber,
+        provider,
+        env: cfg.env,
+        message: outcome === "completed" ? "Payout delivered to the mobile-money wallet." : outcome === "failed" ? "Payout failed; credits were returned to the referrer's balance." : message || "Payout is being processed.",
+      });
+    } catch (err: any) {
+      try { await conn?.rollback(); } catch { /* ignore */ }
+      pawapayFail(res, err);
+    } finally { conn?.release(); }
+  });
+
+  // ---- Admin & Manager: Refresh one payout's status from PawaPay ----
+  app.post("/api/db/referrals/payouts/:id/refresh", async (req, res) => {
+    if (!requireStaff(req, res)) return;
+    try {
+      await ensurePayoutSchema();
+      const [rows]: any = await poolQuery("SELECT * FROM referral_payouts WHERE id = ? LIMIT 1", [req.params.id]);
+      const row = rows[0];
+      if (!row) { res.status(404).json({ error: "Payout not found." }); return; }
+      if (row.status !== "processing" || !row.pawapay_id) { res.json({ ok: true, status: row.status }); return; }
+      if (!getPawapayConfig().configured) { res.status(503).json({ error: "PawaPay is not configured on the server." }); return; }
+      const outcome = await applyPayoutStatus(row, await checkPayoutStatus(String(row.pawapay_id)));
+      res.json({ ok: true, status: outcome });
+    } catch (err: any) { pawapayFail(res, err); }
+  });
+
+  // ---- PawaPay callback (public). Never trusts the body: re-fetches the real status from PawaPay. ----
+  app.post("/api/pawapay/callback", async (req, res) => {
+    const ipCheck = pawapayIpLimit.check(clientIpOf(req));
+    if (!ipCheck.allowed) { res.status(429).json({ error: "Too many requests." }); return; }
+    const pawapayId = String(req.body?.payoutId || "");
+    // Always 200 so PawaPay does not retry forever for ids we do not know.
+    if (!UUID_RE.test(pawapayId) || !getPawapayConfig().configured) { res.json({ ok: true }); return; }
+    try {
+      await ensurePayoutSchema();
+      const [rows]: any = await poolQuery("SELECT * FROM referral_payouts WHERE pawapay_id = ? LIMIT 1", [pawapayId]);
+      if (rows[0] && rows[0].status === "processing") {
+        await applyPayoutStatus(rows[0], await checkPayoutStatus(pawapayId));
+      }
+      res.json({ ok: true });
+    } catch (err: any) {
+      console.error("PawaPay callback error:", err?.message || err);
+      res.status(500).json({ error: "Internal server error." }); // PawaPay will retry
+    }
   });
 
   // ---- Admin & Manager: Void an unpaid reward ----

@@ -34,6 +34,13 @@ async function main() {
       ["customization", "credits_per_referral", "INT NOT NULL DEFAULT 1"],
       ["referral_rewards", "referee_name", "VARCHAR(255) NOT NULL DEFAULT ''"],
       ["referral_rewards", "referee_qr_code", "VARCHAR(50) NOT NULL DEFAULT ''"],
+      ["referral_payouts", "status", "VARCHAR(20) NOT NULL DEFAULT 'completed'"],
+      ["referral_payouts", "pawapay_id", "VARCHAR(64) NULL"],
+      ["referral_payouts", "provider", "VARCHAR(40) NOT NULL DEFAULT ''"],
+      ["referral_payouts", "phone", "VARCHAR(30) NOT NULL DEFAULT ''"],
+      ["referral_payouts", "provider_txn_id", "VARCHAR(100) NOT NULL DEFAULT ''"],
+      ["referral_payouts", "provider_status", "VARCHAR(30) NOT NULL DEFAULT ''"],
+      ["referral_payouts", "failure_reason", "VARCHAR(500) NOT NULL DEFAULT ''"],
     ];
     for (const [table, col, def] of addColumns) {
       const [r]: any = await conn.query(

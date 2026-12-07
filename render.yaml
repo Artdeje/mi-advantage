@@ -43,3 +43,10 @@ services:
         sync: false
       - key: SMTP_FROM_EMAIL
         sync: false
+      # --- PawaPay mobile-money payouts (Dashboard -> API tokens). Set the token in
+      # Render Dashboard -> Environment. Use PAWAPAY_ENV=live ONLY for the live token.
+      # Callback URL to register in PawaPay: https://<your-app>.onrender.com/api/pawapay/callback
+      - key: PAWAPAY_API_TOKEN
+        sync: false
+      - key: PAWAPAY_ENV
+        value: sandbox

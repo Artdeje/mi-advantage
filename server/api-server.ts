@@ -253,6 +253,7 @@ const PUBLIC_POST_PATHS = new Set([
   "/api/db/auth/referrals",
   "/api/db/auth/verify-card-pin",
   "/api/db/auth/guest-sale",
+  "/api/pawapay/callback", // self-verifies by re-fetching status from PawaPay
 ]);
 
 declare global {

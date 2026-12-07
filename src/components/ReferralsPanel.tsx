@@ -67,6 +67,19 @@ interface Payout {
   note?: string;
   created_at: string;
   paid_by: string;
+  status?: "completed" | "processing" | "failed" | string;
+  phone?: string;
+  provider?: string;
+  provider_status?: string;
+  failure_reason?: string;
+}
+
+interface PawapayStatus {
+  configured: boolean;
+  env: "sandbox" | "live";
+  providers: { provider: string; displayName: string; status: string }[];
+  balances: { country: string; currency: string; balance: string }[];
+  error?: string;
 }
 
 interface Ledger {
@@ -119,6 +132,7 @@ interface Summary {
     earned_credits: number;
     earned_rwf: number;
     payouts_count: number;
+    payouts_pending?: number;
     paid_credits: number;
     paid_rwf: number;
     balance_credits: number;
@@ -156,8 +170,36 @@ const methodLabels: Record<string, string> = {
   momo: "MTN MoMo",
   airtel: "Airtel Money",
   bank: "Bank Transfer",
+  pawapay: "PawaPay Mobile Money",
   legacy: "Legacy",
 };
+
+const payoutStatusBadge: Record<string, string> = {
+  completed:
+    "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800",
+  processing:
+    "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900",
+  failed: "bg-red-50 text-red-600 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-900",
+};
+
+const payoutStatusLabel: Record<string, string> = {
+  completed: "Delivered",
+  processing: "Processing",
+  failed: "Failed — refunded to balance",
+};
+
+function PayoutStatusPill({ p }: { p: Payout }) {
+  const st = p.status || "completed";
+  if (st === "completed" && p.method !== "pawapay") return null;
+  return (
+    <span
+      title={st === "failed" ? p.failure_reason || "" : p.provider_status || ""}
+      className={`inline-block px-1.5 py-0.5 rounded-full border text-[10px] font-bold ${payoutStatusBadge[st] || payoutStatusBadge.processing}`}
+    >
+      {payoutStatusLabel[st] || st}
+    </span>
+  );
+}
 
 function isoDate(d: Date): string {
   const y = d.getFullYear();
@@ -251,6 +293,13 @@ export default function ReferralsPanel() {
   const [payoutRef, setPayoutRef] = useState("");
   const [payoutNote, setPayoutNote] = useState("");
   const [payoutError, setPayoutError] = useState("");
+  const [payoutPhone, setPayoutPhone] = useState("");
+  const [payoutProvider, setPayoutProvider] = useState("");
+  const [payoutVerifying, setPayoutVerifying] = useState(false);
+  const [payoutVerified, setPayoutVerified] = useState("");
+
+  // PawaPay connection (token configured? sandbox/live? providers, wallet balance)
+  const [pawapay, setPawapay] = useState<PawapayStatus | null>(null);
 
   const flash = (type: "ok" | "err", text: string) => {
     setNotice({ type, text });
@@ -295,6 +344,15 @@ export default function ReferralsPanel() {
     return () => clearInterval(t);
   }, [load]);
 
+  const loadPawapay = useCallback(async () => {
+    const { data: d } = await getSupabase().get<PawapayStatus>("/api/db/referrals/pawapay/status");
+    if (d) setPawapay(d);
+  }, []);
+
+  useEffect(() => {
+    void loadPawapay();
+  }, [loadPawapay]);
+
   const send = async (path: string, body: unknown, method = "POST") => {
     setBusy(true);
     try {
@@ -322,10 +380,63 @@ export default function ReferralsPanel() {
   const openPayoutModal = (l: Ledger) => {
     setPayoutTarget(l);
     setPayoutCredits(String(l.balance_credits));
-    setPayoutMethod("cash");
+    setPayoutMethod(pawapay?.configured ? "pawapay" : "cash");
     setPayoutRef("");
     setPayoutNote("");
     setPayoutError("");
+    setPayoutPhone(l.phone || "");
+    setPayoutProvider("");
+    setPayoutVerified("");
+    void loadPawapay();
+  };
+
+  // Validates the number with PawaPay and pre-selects the predicted mobile-money provider.
+  const verifyPayoutNumber = async () => {
+    if (!payoutPhone.trim()) {
+      setPayoutError("Enter the referrer's mobile-money number first.");
+      return;
+    }
+    setPayoutVerifying(true);
+    setPayoutError("");
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      const token = getSupabase().getToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`${import.meta.env.VITE_API_URL || ""}/api/db/referrals/pawapay/predict`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ phone: payoutPhone.trim() }),
+      });
+      const out = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setPayoutVerified("");
+        setPayoutError(out.error || "Could not verify this number.");
+        return;
+      }
+      setPayoutProvider(out.provider);
+      setPayoutVerified(out.phone);
+    } catch (e: any) {
+      setPayoutError(e?.message || "Network error");
+    } finally {
+      setPayoutVerifying(false);
+    }
+  };
+
+  const refreshPayout = async (p: Payout) => {
+    const res = await send(`/api/db/referrals/payouts/${p.id}/refresh`, {});
+    if (!res.ok) {
+      flash("err", res.error || "Could not refresh payout status.");
+      return;
+    }
+    const st = res.data?.status;
+    flash(
+      st === "failed" ? "err" : "ok",
+      st === "completed"
+        ? "Payout delivered."
+        : st === "failed"
+          ? "Payout failed; credits were returned to the referrer's balance."
+          : "Payout is still being processed by the mobile-money provider.",
+    );
   };
 
   const submitPayout = async (e: React.FormEvent) => {
@@ -341,6 +452,38 @@ export default function ReferralsPanel() {
       return;
     }
     setPayoutError("");
+
+    // ---- Automatic mobile-money payout through PawaPay ----
+    if (payoutMethod === "pawapay") {
+      if (!payoutPhone.trim()) {
+        setPayoutError("Enter the referrer's mobile-money number.");
+        return;
+      }
+      const live = pawapay?.env === "live";
+      const ok = confirm(
+        `${live ? "LIVE PAYOUT — real money will be sent.\n\n" : "Sandbox test payout (no real money).\n\n"}Send ${previewRwf !== null ? rwf(previewRwf) : ""} to ${payoutPhone.trim()} (${payoutTarget.name || payoutTarget.code}) via PawaPay?`,
+      );
+      if (!ok) return;
+      const res = await send("/api/db/referrals/payouts/pawapay", {
+        referrer_id: payoutTarget.referrer_id,
+        credits,
+        phone: payoutPhone.trim(),
+        provider: payoutProvider || undefined,
+        note: payoutNote.trim(),
+      });
+      if (!res.ok) {
+        setPayoutError(res.error || "Could not send the payout.");
+        void load();
+        return;
+      }
+      flash(
+        res.data?.status === "failed" ? "err" : "ok",
+        `${res.data?.message || "Payout submitted."} (${credits} credit(s) — ${rwf(res.data?.amount_rwf ?? 0)} to ${res.data?.phone || payoutPhone.trim()})`,
+      );
+      setPayoutTarget(null);
+      return;
+    }
+
     const res = await send("/api/db/referrals/payouts", {
       referrer_id: payoutTarget.referrer_id,
       credits,
@@ -499,25 +642,48 @@ export default function ReferralsPanel() {
     : null;
 
   const statCard = (title: string, value: string, sub: string, cls: string, Icon: any) => (
-    <div className={`border rounded-xl p-4 ${cls}`}>
+    <div className={`border rounded-xl p-3 sm:p-4 min-w-0 ${cls}`}>
       <span className="text-[10px] uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1">
-        <Icon className="w-3 h-3" />
-        {title}
+        <Icon className="w-3 h-3 shrink-0" />
+        <span className="truncate">{title}</span>
       </span>
-      <span className="text-2xl font-bold block mt-1 text-slate-800 dark:text-slate-100">{value}</span>
-      <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">{sub}</span>
+      <span className="text-base sm:text-xl xl:text-2xl font-bold block mt-1 text-slate-800 dark:text-slate-100 break-words leading-tight">{value}</span>
+      <span className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5 break-words">{sub}</span>
     </div>
   );
 
   return (
     <div className="space-y-6" id="admin-referrers-panel">
       {/* HEADER + DATE FILTER + METRICS */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-6">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-4 sm:p-6">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div>
-            <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2 uppercase tracking-wider">
-              <Users className="w-5 h-5 text-emerald-600" /> Referral Work Metrics &amp; Payouts
+            <h3 className="text-sm sm:text-base font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2 uppercase tracking-wider">
+              <Users className="w-5 h-5 text-emerald-600 shrink-0" /> Referral Work Metrics &amp; Payouts
             </h3>
+            {pawapay && (
+              <span
+                className={`mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                  !pawapay.configured
+                    ? "bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700"
+                    : pawapay.env === "live"
+                      ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800"
+                      : "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900"
+                }`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${!pawapay.configured ? "bg-slate-400" : pawapay.env === "live" ? "bg-emerald-500" : "bg-amber-500"}`} />
+                {!pawapay.configured
+                  ? "PawaPay not connected — manual payouts only"
+                  : pawapay.env === "live"
+                    ? "PawaPay LIVE"
+                    : "PawaPay SANDBOX (test money)"}
+                {pawapay.configured && pawapay.balances.length > 0 &&
+                  ` · Wallet ${pawapay.balances
+                    .filter((b) => b.currency === "RWF")
+                    .map((b) => Number(b.balance).toLocaleString() + " RWF")
+                    .join(", ") || ""}`}
+              </span>
+            )}
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
               Rate:{" "}
               <b>
@@ -531,7 +697,7 @@ export default function ReferralsPanel() {
             type="button"
             disabled={busy || loading}
             onClick={() => void load()}
-            className="self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+            className="self-start shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
           </button>
@@ -539,7 +705,7 @@ export default function ReferralsPanel() {
 
         {/* DATE FILTER BAR */}
         <div className="mt-5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mr-1">
               <Calendar className="w-3.5 h-3.5 text-emerald-600" /> Date:
             </span>
@@ -569,8 +735,8 @@ export default function ReferralsPanel() {
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <label className="flex items-center gap-1.5 font-semibold text-slate-600 dark:text-slate-300">
+          <div className="grid grid-cols-1 min-[480px]:grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 text-xs">
+            <label className="flex items-center gap-2 font-semibold text-slate-600 dark:text-slate-300 min-w-0 w-full sm:w-auto">
               <span className="text-[11px] text-slate-400">From</span>
               <input
                 type="date"
@@ -579,10 +745,10 @@ export default function ReferralsPanel() {
                   setPreset("custom");
                   setDateFrom(e.target.value);
                 }}
-                className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                className="min-w-0 flex-1 sm:flex-none w-full sm:w-auto px-2 py-1.5 sm:py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
               />
             </label>
-            <label className="flex items-center gap-1.5 font-semibold text-slate-600 dark:text-slate-300">
+            <label className="flex items-center gap-2 font-semibold text-slate-600 dark:text-slate-300 min-w-0 w-full sm:w-auto">
               <span className="text-[11px] text-slate-400">To</span>
               <input
                 type="date"
@@ -591,14 +757,14 @@ export default function ReferralsPanel() {
                   setPreset("custom");
                   setDateTo(e.target.value);
                 }}
-                className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                className="min-w-0 flex-1 sm:flex-none w-full sm:w-auto px-2 py-1.5 sm:py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
               />
             </label>
             {isFiltered && (
               <button
                 type="button"
                 onClick={() => applyPreset("all")}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-bold hover:bg-slate-200"
+                className="min-[480px]:col-span-2 sm:col-span-1 justify-center inline-flex items-center gap-1 px-2 py-1.5 sm:py-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-bold hover:bg-slate-200"
               >
                 <X className="w-3 h-3" /> Clear
               </button>
@@ -619,7 +785,7 @@ export default function ReferralsPanel() {
         )}
 
         {/* 6 WORK METRIC KPI CARDS */}
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mt-5">
+        <div className="grid grid-cols-2 md:grid-cols-3 2xl:grid-cols-6 gap-2.5 sm:gap-3 mt-5">
           {statCard(
             "People Referred",
             String(t.referred),
@@ -665,9 +831,9 @@ export default function ReferralsPanel() {
         </div>
 
         {/* RATE SETTINGS (ADMIN ONLY) + SEARCH */}
-        <div className="flex flex-wrap items-end justify-between gap-4 mt-5 pt-4 border-t border-slate-100 dark:border-slate-800">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-end justify-between gap-4 mt-5 pt-4 border-t border-slate-100 dark:border-slate-800">
           {canEditSettings ? (
-            <div className="flex flex-wrap items-end gap-3 text-xs">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-end gap-3 text-xs w-full sm:w-auto">
               <label className="font-bold text-slate-600 dark:text-slate-300">
                 1 credit (RWF)
                 <input
@@ -675,7 +841,7 @@ export default function ReferralsPanel() {
                   min={1}
                   value={valueInput}
                   onChange={(e) => setValueInput(e.target.value)}
-                  className="block mt-1 w-28 px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 dark:bg-slate-900 rounded-lg"
+                  className="block mt-1 w-full sm:w-28 px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 dark:bg-slate-900 rounded-lg"
                 />
               </label>
               <label className="font-bold text-slate-600 dark:text-slate-300">
@@ -685,7 +851,7 @@ export default function ReferralsPanel() {
                   min={1}
                   value={perInput}
                   onChange={(e) => setPerInput(e.target.value)}
-                  className="block mt-1 w-28 px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 dark:bg-slate-900 rounded-lg"
+                  className="block mt-1 w-full sm:w-28 px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 dark:bg-slate-900 rounded-lg"
                 />
               </label>
               <button
@@ -696,7 +862,7 @@ export default function ReferralsPanel() {
               >
                 Save Rate
               </button>
-              <span className="text-slate-400">Applies to future rewards only.</span>
+              <span className="text-slate-400 col-span-2 sm:col-span-1">Applies to future rewards only.</span>
             </div>
           ) : (
             <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -719,8 +885,8 @@ export default function ReferralsPanel() {
 
       {/* REFERRAL ACTIVITY TIMELINE CHART */}
       {data.timeline && data.timeline.length > 0 && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-6">
-          <div className="flex items-center justify-between mb-3">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-4 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-1 mb-3">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-2">
               <BarChart3 className="w-4 h-4 text-emerald-600" />
               Referral Activity Trend ({rangeLabel})
@@ -729,9 +895,9 @@ export default function ReferralsPanel() {
           </div>
           <div className="h-52 w-full text-xs">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={data.timeline}>
+              <BarChart data={data.timeline} margin={{ left: -22, right: 4, top: 4 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="date" stroke="#64748b" fontSize={10} tickLine={false} />
+                <XAxis dataKey="date" stroke="#64748b" fontSize={10} tickLine={false} interval="preserveStartEnd" minTickGap={24} />
                 <YAxis allowDecimals={false} stroke="#64748b" fontSize={10} tickLine={false} />
                 <Tooltip
                   contentStyle={{
@@ -743,8 +909,8 @@ export default function ReferralsPanel() {
                   }}
                 />
                 <Legend wrapperStyle={{ fontSize: "11px" }} />
-                <Bar dataKey="referred" name="People Referred" fill="#059669" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="qualified" name="Qualified (1st Paid)" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="referred" name="People Referred" fill="#059669" radius={[4, 4, 0, 0]} maxBarSize={48} />
+                <Bar dataKey="qualified" name="Qualified (1st Paid)" fill="#3b82f6" radius={[4, 4, 0, 0]} maxBarSize={48} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -752,44 +918,44 @@ export default function ReferralsPanel() {
       )}
 
       {/* SUB-TAB NAVIGATION */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-800 text-xs font-bold">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3">
+        <div className="flex w-full sm:w-auto rounded-xl bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-800 text-[11px] sm:text-xs font-bold overflow-x-auto">
           <button
             type="button"
             onClick={() => setSubTab("referrers")}
-            className={`px-3.5 py-1.5 rounded-lg transition-colors ${
+            className={`flex-1 sm:flex-none whitespace-nowrap px-2.5 sm:px-3.5 py-2 sm:py-1.5 rounded-lg transition-colors ${
               subTab === "referrers"
                 ? "bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 shadow-xs"
                 : "text-slate-600 dark:text-slate-400"
             }`}
           >
-            Referrers &amp; Payouts ({filteredReferrers.length})
+            <span className="sm:hidden">Referrers</span><span className="hidden sm:inline">Referrers &amp; Payouts</span> ({filteredReferrers.length})
           </button>
           <button
             type="button"
             onClick={() => setSubTab("activity")}
-            className={`px-3.5 py-1.5 rounded-lg transition-colors ${
+            className={`flex-1 sm:flex-none whitespace-nowrap px-2.5 sm:px-3.5 py-2 sm:py-1.5 rounded-lg transition-colors ${
               subTab === "activity"
                 ? "bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 shadow-xs"
                 : "text-slate-600 dark:text-slate-400"
             }`}
           >
-            Referrals Made ({filteredReferralsMade.length})
+            <span className="sm:hidden">Referrals</span><span className="hidden sm:inline">Referrals Made</span> ({filteredReferralsMade.length})
           </button>
           <button
             type="button"
             onClick={() => setSubTab("payouts")}
-            className={`px-3.5 py-1.5 rounded-lg transition-colors ${
+            className={`flex-1 sm:flex-none whitespace-nowrap px-2.5 sm:px-3.5 py-2 sm:py-1.5 rounded-lg transition-colors ${
               subTab === "payouts"
                 ? "bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 shadow-xs"
                 : "text-slate-600 dark:text-slate-400"
             }`}
           >
-            Payouts Log ({filteredPayouts.length})
+            <span className="sm:hidden">Payouts</span><span className="hidden sm:inline">Payouts Log</span> ({filteredPayouts.length})
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {subTab === "activity" && (
             <>
               <select
@@ -846,11 +1012,11 @@ export default function ReferralsPanel() {
                   className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xs"
                 >
                   <div
-                    className="p-4 flex flex-col md:flex-row md:items-center gap-3 justify-between cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
+                    className="p-3 sm:p-4 flex flex-col md:flex-row md:items-center gap-3 justify-between cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
                     onClick={() => setOpen(isOpen ? null : l.code)}
                   >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
+                    <div className="min-w-0 w-full md:w-auto">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300 text-sm">
                           {l.code}
                         </span>
@@ -873,9 +1039,9 @@ export default function ReferralsPanel() {
                         )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-3 shrink-0">
-                      <div className="text-right">
-                        <div className="text-lg font-bold text-amber-700 dark:text-amber-300">
+                    <div className="flex items-center justify-between md:justify-end gap-3 w-full md:w-auto md:shrink-0">
+                      <div className="text-left md:text-right min-w-0">
+                        <div className="text-base sm:text-lg font-bold text-amber-700 dark:text-amber-300">
                           {rwf(l.balance_rwf)}
                         </div>
                         <div className="text-[11px] text-slate-500">
@@ -889,9 +1055,9 @@ export default function ReferralsPanel() {
                           e.stopPropagation();
                           openPayoutModal(l);
                         }}
-                        className="px-3 py-2 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40"
+                        className="ml-auto md:ml-0 shrink-0 px-3 py-2 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40"
                       >
-                        Record Payout
+                        {pawapay?.configured ? "Pay Out" : "Record Payout"}
                       </button>
                       <span className="text-slate-400">
                         {isOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
@@ -900,7 +1066,7 @@ export default function ReferralsPanel() {
                   </div>
 
                   {isOpen && (
-                    <div className="border-t border-slate-100 dark:border-slate-800 p-4 space-y-5 text-xs bg-slate-50/40 dark:bg-slate-950/30">
+                    <div className="border-t border-slate-100 dark:border-slate-800 p-3 sm:p-4 space-y-5 text-xs bg-slate-50/40 dark:bg-slate-950/30">
                       <div>
                         <div className="font-bold uppercase tracking-wider text-slate-500 mb-2">
                           Referred Members {isFiltered ? `(${rangeLabel})` : ""} — {l.referred.length}
@@ -912,9 +1078,9 @@ export default function ReferralsPanel() {
                             {l.referred.map((r) => (
                               <div
                                 key={r.reward_id || r.id}
-                                className="flex flex-wrap items-center justify-between gap-2 py-2"
+                                className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-1.5 sm:gap-2 py-2.5"
                               >
-                                <div>
+                                <div className="min-w-0 break-words">
                                   <span className="font-semibold text-slate-800 dark:text-slate-100">{r.name}</span>{" "}
                                   <span className="font-mono text-slate-400">{r.qr_code}</span>
                                   {r.deleted && (
@@ -977,8 +1143,8 @@ export default function ReferralsPanel() {
                         ) : (
                           <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
                             {l.payouts.map((p) => (
-                              <div key={p.id} className="flex flex-wrap justify-between gap-2 py-2">
-                                <div>
+                              <div key={p.id} className="flex flex-col sm:flex-row sm:flex-wrap justify-between gap-1.5 sm:gap-2 py-2.5">
+                                <div className="min-w-0 break-words">
                                   <span className="font-medium text-slate-700 dark:text-slate-200">
                                     {new Date(p.created_at).toLocaleString()}
                                   </span>
@@ -987,10 +1153,27 @@ export default function ReferralsPanel() {
                                   {p.reference ? ` • Ref: ${p.reference}` : ""}
                                   {p.note ? ` • ${p.note}` : ""}
                                   <span className="text-slate-400"> (by {p.paid_by})</span>
+                                  {p.phone ? <span className="text-slate-500"> • {p.phone}{p.provider ? ` (${p.provider.replace(/_RWA$/, "").replace(/_/g, " ")})` : ""}</span> : null}
                                 </div>
-                                <b className="text-emerald-700 dark:text-emerald-300">
-                                  {p.credits} credit{p.credits === 1 ? "" : "s"} = {rwf(p.amount_rwf)}
-                                </b>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <PayoutStatusPill p={p} />
+                                  {p.status === "processing" && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void refreshPayout(p)}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                                    >
+                                      <RefreshCw className="w-3 h-3" /> Check status
+                                    </button>
+                                  )}
+                                  <b className={p.status === "failed" ? "text-slate-400 line-through" : "text-emerald-700 dark:text-emerald-300"}>
+                                    {p.credits} credit{p.credits === 1 ? "" : "s"} = {rwf(p.amount_rwf)}
+                                  </b>
+                                </div>
+                                {p.status === "failed" && p.failure_reason && (
+                                  <div className="w-full text-[10px] text-red-600 dark:text-red-400">Reason: {p.failure_reason}</div>
+                                )}
                               </div>
                             ))}
                           </div>
@@ -1012,7 +1195,60 @@ export default function ReferralsPanel() {
               No referrals found for {rangeLabel}.
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <>
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+              {filteredReferralsMade.map((r) => (
+                <div key={r.reward_id || r.id} className="p-3.5 space-y-2 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-800 dark:text-slate-100 break-words">{r.name}</div>
+                      <div className="font-mono text-[10px] text-slate-400">
+                        {r.qr_code}
+                        {r.deleted ? " • removed" : ""}
+                      </div>
+                    </div>
+                    <span className={`shrink-0 px-2 py-0.5 rounded-full border text-[10px] font-bold ${badge[r.status]}`}>
+                      {statusLabel[r.status]}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                    <span>
+                      By <b className="text-slate-700 dark:text-slate-200">{r.referrer_name}</b>{" "}
+                      <span className="font-mono text-emerald-700 dark:text-emerald-400">{r.referrer_code}</span>
+                    </span>
+                    <span>{r.registered_at ? new Date(r.registered_at).toLocaleDateString() : "—"}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-emerald-700 dark:text-emerald-300">
+                      {r.status === "earned" || r.status === "paid" ? `+${r.credits} cr (${rwf(r.credits * r.credit_value_rwf)})` : "—"}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {r.status === "waiting" && !r.deleted && r.referrer_id && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleConfirmFirstPayment(r)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold disabled:opacity-50"
+                        >
+                          <BadgeCheck className="w-3 h-3" /> Confirm 1st payment
+                        </button>
+                      )}
+                      {r.status === "earned" && r.reward_id && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleVoidReward(r)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-red-600 border border-red-200 dark:border-red-900 text-[10px] font-bold"
+                        >
+                          <Ban className="w-3 h-3" /> Void
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/70 text-[10px] uppercase tracking-wider text-slate-500 font-bold border-b border-slate-200 dark:border-slate-800">
                   <tr>
@@ -1090,6 +1326,7 @@ export default function ReferralsPanel() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </div>
       )}
@@ -1102,13 +1339,58 @@ export default function ReferralsPanel() {
               No payouts recorded for {rangeLabel}.
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <>
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+              {filteredPayouts.map((p) => (
+                <div key={p.id} className="p-3.5 space-y-1.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-800 dark:text-slate-100 break-words">{p.referrer_name}</div>
+                      <div className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400">{p.referrer_code}</div>
+                    </div>
+                    <b className={`shrink-0 text-sm ${p.status === "failed" ? "text-slate-400 line-through" : "text-emerald-700 dark:text-emerald-300"}`}>
+                      {rwf(p.amount_rwf)}
+                    </b>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
+                    <span>{new Date(p.created_at).toLocaleString()}</span>
+                    <span>•</span>
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">{methodLabels[p.method] || p.method}</span>
+                    <span>• {p.credits} cr</span>
+                    <PayoutStatusPill p={p} />
+                  </div>
+                  {(p.phone || p.reference || p.note) && (
+                    <div className="text-[10px] text-slate-400 break-words">
+                      {p.phone ? `${p.phone} ` : ""}
+                      {p.reference ? `• Ref: ${p.reference} ` : ""}
+                      {p.note ? `• ${p.note}` : ""}
+                    </div>
+                  )}
+                  {p.status === "failed" && p.failure_reason && (
+                    <div className="text-[10px] text-red-600 dark:text-red-400">Reason: {p.failure_reason}</div>
+                  )}
+                  {p.status === "processing" && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void refreshPayout(p)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 disabled:opacity-50"
+                    >
+                      <RefreshCw className="w-3 h-3" /> Check status
+                    </button>
+                  )}
+                  <div className="text-[10px] text-slate-400">by {p.paid_by}</div>
+                </div>
+              ))}
+            </div>
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/70 text-[10px] uppercase tracking-wider text-slate-500 font-bold border-b border-slate-200 dark:border-slate-800">
                   <tr>
                     <th className="p-3">Date &amp; Time</th>
                     <th className="p-3">Referrer</th>
                     <th className="p-3">Method &amp; Reference</th>
+                    <th className="p-3">Status</th>
                     <th className="p-3">Recorded By</th>
                     <th className="p-3 text-right">Credits</th>
                     <th className="p-3 text-right">Amount Paid</th>
@@ -1132,11 +1414,33 @@ export default function ReferralsPanel() {
                           {methodLabels[p.method] || p.method}
                         </span>
                         {p.reference && <span className="block text-[10px] text-slate-500">Ref: {p.reference}</span>}
+                        {p.phone && (
+                          <span className="block text-[10px] text-slate-500">
+                            {p.phone}
+                            {p.provider ? ` (${p.provider.replace(/_RWA$/, "").replace(/_/g, " ")})` : ""}
+                          </span>
+                        )}
                         {p.note && <span className="block text-[10px] text-slate-400">{p.note}</span>}
+                      </td>
+                      <td className="p-3">
+                        <PayoutStatusPill p={p} />
+                        {p.status === "failed" && p.failure_reason && (
+                          <span className="block text-[10px] text-red-600 dark:text-red-400 max-w-[180px]">{p.failure_reason}</span>
+                        )}
+                        {p.status === "processing" && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void refreshPayout(p)}
+                            className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                          >
+                            <RefreshCw className="w-3 h-3" /> Check status
+                          </button>
+                        )}
                       </td>
                       <td className="p-3 text-slate-500">{p.paid_by}</td>
                       <td className="p-3 text-right font-bold">{p.credits} cr</td>
-                      <td className="p-3 text-right font-bold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                      <td className={`p-3 text-right font-bold whitespace-nowrap ${p.status === "failed" ? "text-slate-400 line-through" : "text-emerald-700 dark:text-emerald-300"}`}>
                         {rwf(p.amount_rwf)}
                       </td>
                     </tr>
@@ -1144,25 +1448,28 @@ export default function ReferralsPanel() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </div>
       )}
 
-      {/* RECORD PAYOUT MODAL */}
+      {/* PAYOUT MODAL (PawaPay automatic OR manual record) */}
       {payoutTarget && (
         <div
-          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50"
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4 z-50"
           onClick={() => !busy && setPayoutTarget(null)}
         >
           <form
             onSubmit={submitPayout}
             onClick={(e) => e.stopPropagation()}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-4"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-2xl shadow-2xl max-w-md w-full max-h-[92vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
             <div className="flex items-start justify-between gap-3">
-              <div>
-                <h4 className="text-base font-bold text-slate-800 dark:text-slate-100">Record Referral Payout</h4>
-                <p className="text-xs text-slate-500 mt-0.5">
+              <div className="min-w-0">
+                <h4 className="text-base font-bold text-slate-800 dark:text-slate-100">
+                  {payoutMethod === "pawapay" ? "Send Referral Payout" : "Record Referral Payout"}
+                </h4>
+                <p className="text-xs text-slate-500 mt-0.5 break-words">
                   <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
                     {payoutTarget.code}
                   </span>{" "}
@@ -1173,20 +1480,20 @@ export default function ReferralsPanel() {
               <button
                 type="button"
                 onClick={() => setPayoutTarget(null)}
-                className="p-1 text-slate-400 hover:text-slate-600"
+                className="p-1 text-slate-400 hover:text-slate-600 shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 p-3 flex items-center justify-between text-xs">
+            <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 p-3 flex flex-wrap items-center justify-between gap-1 text-xs">
               <span className="text-slate-600 dark:text-slate-300 font-medium">Available balance</span>
               <span className="font-bold text-amber-800 dark:text-amber-300">
                 {payoutTarget.balance_credits} credit(s) = {rwf(payoutTarget.balance_rwf)}
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-3 text-xs">
               <label className="font-bold text-slate-600 dark:text-slate-300">
                 Credits to pay *
                 <input
@@ -1207,43 +1514,139 @@ export default function ReferralsPanel() {
                   onChange={(e) => setPayoutMethod(e.target.value)}
                   className="block mt-1 w-full px-3 py-2 border border-slate-300 dark:border-slate-700 dark:bg-slate-950 rounded-lg text-sm"
                 >
-                  <option value="cash">Cash</option>
-                  <option value="momo">MTN MoMo</option>
-                  <option value="airtel">Airtel Money</option>
-                  <option value="bank">Bank Transfer</option>
+                  <option value="pawapay" disabled={!pawapay?.configured}>
+                    {pawapay?.configured ? "PawaPay Mobile Money (send now)" : "PawaPay (not connected)"}
+                  </option>
+                  <optgroup label="Record a manual payment">
+                    <option value="cash">Cash</option>
+                    <option value="momo">MTN MoMo (manual)</option>
+                    <option value="airtel">Airtel Money (manual)</option>
+                    <option value="bank">Bank Transfer</option>
+                  </optgroup>
                 </select>
               </label>
             </div>
 
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 p-3 flex items-center justify-between text-xs">
-              <span className="text-slate-500 dark:text-slate-400">Cash amount to pay</span>
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 p-3 flex flex-wrap items-center justify-between gap-1 text-xs">
+              <span className="text-slate-500 dark:text-slate-400">
+                {payoutMethod === "pawapay" ? "Amount sent to wallet" : "Cash amount to pay"}
+              </span>
               <span className="text-base font-black text-emerald-700 dark:text-emerald-300">
                 {previewRwf !== null ? rwf(previewRwf) : "—"}
               </span>
             </div>
 
-            <div className="space-y-3 text-xs">
-              <label className="block font-bold text-slate-600 dark:text-slate-300">
-                Receipt / Transaction reference (optional)
-                <input
-                  type="text"
-                  value={payoutRef}
-                  onChange={(e) => setPayoutRef(e.target.value)}
-                  placeholder="e.g. MoMo Tx ID or Cash receipt #"
-                  className="block mt-1 w-full px-3 py-2 border border-slate-300 dark:border-slate-700 dark:bg-slate-950 rounded-lg text-sm font-normal"
-                />
-              </label>
-              <label className="block font-bold text-slate-600 dark:text-slate-300">
-                Note (optional)
-                <input
-                  type="text"
-                  value={payoutNote}
-                  onChange={(e) => setPayoutNote(e.target.value)}
-                  placeholder="Optional payout note"
-                  className="block mt-1 w-full px-3 py-2 border border-slate-300 dark:border-slate-700 dark:bg-slate-950 rounded-lg text-sm font-normal"
-                />
-              </label>
-            </div>
+            {payoutMethod === "pawapay" ? (
+              <div className="space-y-3 text-xs">
+                <div
+                  className={`p-2.5 rounded-lg border text-[11px] font-semibold ${
+                    pawapay?.env === "live"
+                      ? "bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300"
+                      : "bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300"
+                  }`}
+                >
+                  {pawapay?.env === "live"
+                    ? "LIVE mode — this sends real money from your PawaPay wallet to the referrer's mobile-money account."
+                    : "Sandbox mode — test payout only, no real money moves."}
+                </div>
+
+                <label className="block font-bold text-slate-600 dark:text-slate-300">
+                  Mobile-money number *
+                  <div className="mt-1 flex gap-2">
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      required
+                      value={payoutPhone}
+                      onChange={(e) => {
+                        setPayoutPhone(e.target.value);
+                        setPayoutVerified("");
+                        setPayoutProvider("");
+                      }}
+                      onBlur={() => {
+                        if (payoutPhone.trim() && !payoutVerified) void verifyPayoutNumber();
+                      }}
+                      placeholder="e.g. 0788 123 456"
+                      className="min-w-0 flex-1 px-3 py-2 border border-slate-300 dark:border-slate-700 dark:bg-slate-950 rounded-lg text-sm font-normal"
+                    />
+                    <button
+                      type="button"
+                      disabled={payoutVerifying || busy}
+                      onClick={() => void verifyPayoutNumber()}
+                      className="shrink-0 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      {payoutVerifying ? "Checking…" : "Verify"}
+                    </button>
+                  </div>
+                </label>
+
+                {payoutVerified && (
+                  <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300 font-semibold">
+                    ✓ Valid number +{payoutVerified}
+                  </div>
+                )}
+
+                <label className="block font-bold text-slate-600 dark:text-slate-300">
+                  Mobile-money provider
+                  <select
+                    value={payoutProvider}
+                    onChange={(e) => setPayoutProvider(e.target.value)}
+                    className="block mt-1 w-full px-3 py-2 border border-slate-300 dark:border-slate-700 dark:bg-slate-950 rounded-lg text-sm font-normal"
+                  >
+                    <option value="">Auto-detect from the number</option>
+                    {(pawapay?.providers?.length
+                      ? pawapay.providers
+                      : [
+                          { provider: "MTN_MOMO_RWA", displayName: "MTN MoMo", status: "OPERATIONAL" },
+                          { provider: "AIRTEL_RWA", displayName: "Airtel Money", status: "OPERATIONAL" },
+                        ]
+                    ).map((pr) => (
+                      <option key={pr.provider} value={pr.provider} disabled={pr.status === "CLOSED"}>
+                        {pr.displayName}
+                        {pr.status === "DELAYED" ? " (delayed)" : pr.status === "CLOSED" ? " (unavailable)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block font-bold text-slate-600 dark:text-slate-300">
+                  Note (optional)
+                  <input
+                    type="text"
+                    value={payoutNote}
+                    onChange={(e) => setPayoutNote(e.target.value)}
+                    placeholder="Optional payout note"
+                    className="block mt-1 w-full px-3 py-2 border border-slate-300 dark:border-slate-700 dark:bg-slate-950 rounded-lg text-sm font-normal"
+                  />
+                </label>
+                <p className="text-[10px] text-slate-400">
+                  The credits are reserved immediately. If the payout fails, they are returned to the referrer&apos;s balance automatically.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3 text-xs">
+                <label className="block font-bold text-slate-600 dark:text-slate-300">
+                  Receipt / Transaction reference (optional)
+                  <input
+                    type="text"
+                    value={payoutRef}
+                    onChange={(e) => setPayoutRef(e.target.value)}
+                    placeholder="e.g. MoMo Tx ID or Cash receipt #"
+                    className="block mt-1 w-full px-3 py-2 border border-slate-300 dark:border-slate-700 dark:bg-slate-950 rounded-lg text-sm font-normal"
+                  />
+                </label>
+                <label className="block font-bold text-slate-600 dark:text-slate-300">
+                  Note (optional)
+                  <input
+                    type="text"
+                    value={payoutNote}
+                    onChange={(e) => setPayoutNote(e.target.value)}
+                    placeholder="Optional payout note"
+                    className="block mt-1 w-full px-3 py-2 border border-slate-300 dark:border-slate-700 dark:bg-slate-950 rounded-lg text-sm font-normal"
+                  />
+                </label>
+              </div>
+            )}
 
             {payoutError && (
               <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 font-semibold">
@@ -1251,21 +1654,25 @@ export default function ReferralsPanel() {
               </div>
             )}
 
-            <div className="flex items-center justify-end gap-2 pt-2">
+            <div className="flex flex-col-reverse min-[420px]:flex-row items-stretch min-[420px]:items-center justify-end gap-2 pt-2">
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => setPayoutTarget(null)}
-                className="px-4 py-2 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                className="px-4 py-2.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={busy || previewRwf === null}
-                className="px-4 py-2 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40"
+                className="px-4 py-2.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40"
               >
-                {busy ? "Recording…" : `Confirm Payout (${previewRwf !== null ? rwf(previewRwf) : ""})`}
+                {busy
+                  ? payoutMethod === "pawapay" ? "Sending…" : "Recording…"
+                  : payoutMethod === "pawapay"
+                    ? `Send ${previewRwf !== null ? rwf(previewRwf) : ""} via PawaPay`
+                    : `Confirm Payout (${previewRwf !== null ? rwf(previewRwf) : ""})`}
               </button>
             </div>
           </form>
