@@ -68,11 +68,14 @@ interface TestResult {
 
 interface DepositRecord {
   id: string;
-  customer_id: string;
+  customer_id: string | null;
   qr_code: string;
   customer_name: string;
   amount_rwf: number;
   currency: string;
+  payment_method?: "cash" | "pawapay" | string;
+  cash_reference?: string;
+  initiated_by?: string;
   phone: string;
   provider: string;
   env: string;
@@ -112,10 +115,18 @@ const depositStatusLabel: Record<string, string> = {
   failed: "Failed",
 };
 
-function shortProvider(code: string): string {
+function shortProvider(code: string, method?: string): string {
+  if (method === "cash" || code === "CASH") return "Cash";
   if (code === "MTN_MOMO_RWA") return "MTN MoMo";
   if (code === "AIRTEL_RWA") return "Airtel Money";
   return code.replace(/_RWA$/, "").replace(/_/g, " ");
+}
+
+function formatDepositPhone(phone: string, method?: string): string {
+  const clean = String(phone || "").trim();
+  if (!clean) return "";
+  if (method === "cash") return clean;
+  return clean.startsWith("+") ? clean : `+${clean}`;
 }
 
 export default function PaymentApiSettings() {
@@ -1019,10 +1030,10 @@ export default function PaymentApiSettings() {
           <div>
             <h4 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-800 dark:text-slate-100 flex items-center gap-2">
               <ArrowDownLeft className="w-4 h-4 text-emerald-600" />
-              Recent Card Subscription Deposits ({deposits.length})
+              Recent Card Payments &amp; Deposits ({deposits.length})
             </h4>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Completed deposits automatically activate the member&apos;s 1-year card and credit their referrer.
+              Includes admin-issued cards (Cash &amp; PawaPay) and <code className="text-[10px]">/join</code> self-registration deposits. Failed PawaPay prompts never save a card.
             </p>
           </div>
           <button
@@ -1037,59 +1048,90 @@ export default function PaymentApiSettings() {
 
         {deposits.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-400">
-            No PawaPay card registration deposits yet. When a member pays on <code className="text-[11px]">/join</code>, it appears here.
+            No card registration payments yet. Cash and PawaPay payments from QR Cards or <code className="text-[11px]">/join</code> appear here.
           </div>
         ) : (
           <>
             {/* Mobile cards */}
             <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-              {deposits.map((d) => (
-                <div key={d.id} className="p-3.5 space-y-1.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-bold text-slate-800 dark:text-slate-100 break-words">
-                        {d.customer_name || d.qr_code}
+              {deposits.map((d) => {
+                const isCash = d.payment_method === "cash" || d.provider === "CASH";
+                const phoneDisplay = formatDepositPhone(d.phone, isCash ? "cash" : "pawapay");
+                const cardLabel = d.qr_code
+                  ? d.qr_code
+                  : d.status === "processing"
+                    ? "Not saved until paid"
+                    : d.status === "failed"
+                      ? "Card not saved"
+                      : "—";
+                const refText = isCash
+                  ? d.cash_reference
+                    ? `Receipt: ${d.cash_reference}`
+                    : "Cash received"
+                  : d.provider_txn_id
+                    ? `Txn: ${d.provider_txn_id}`
+                    : "";
+                return (
+                  <div key={d.id} className="p-3.5 space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-800 dark:text-slate-100 break-words">
+                          {d.customer_name || d.qr_code || "Pending member"}
+                        </div>
+                        <div className={`font-mono text-[10px] ${d.qr_code ? "text-emerald-700 dark:text-emerald-400" : "text-slate-400 italic"}`}>
+                          {cardLabel}{phoneDisplay ? ` • ${phoneDisplay}` : ""}
+                        </div>
                       </div>
-                      <div className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400">
-                        {d.qr_code} • +{d.phone}
+                      <span className="font-bold text-slate-800 dark:text-slate-100 shrink-0">
+                        {Number(d.amount_rwf).toLocaleString()} RWF
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
+                      <span>{new Date(d.created_at).toLocaleString()}</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded border font-bold ${
+                          isCash
+                            ? "bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700"
+                            : "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-900"
+                        }`}
+                      >
+                        {shortProvider(d.provider, d.payment_method)}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full border font-bold ${
+                          depositStatusBadge[d.status] || depositStatusBadge.processing
+                        }`}
+                      >
+                        {depositStatusLabel[d.status] || d.status}
+                      </span>
+                    </div>
+                    {d.initiated_by && (
+                      <div className="text-[10px] text-slate-400 break-all">
+                        By: {d.initiated_by}
                       </div>
-                    </div>
-                    <span className="font-bold text-slate-800 dark:text-slate-100 shrink-0">
-                      {Number(d.amount_rwf).toLocaleString()} RWF
-                    </span>
+                    )}
+                    {refText && (
+                      <div className="font-mono text-[10px] text-slate-400 break-all">
+                        {refText}
+                      </div>
+                    )}
+                    {d.status === "failed" && d.failure_reason && (
+                      <div className="text-[10px] text-red-600 dark:text-red-400">{d.failure_reason}</div>
+                    )}
+                    {d.status === "processing" && !isCash && (
+                      <button
+                        type="button"
+                        disabled={refreshingDepositId === d.id}
+                        onClick={() => void handleRefreshDeposit(d.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${refreshingDepositId === d.id ? "animate-spin" : ""}`} />
+                        Check status
+                      </button>
+                    )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
-                    <span>{new Date(d.created_at).toLocaleString()}</span>
-                    <span>• {shortProvider(d.provider)}</span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full border font-bold ${
-                        depositStatusBadge[d.status] || depositStatusBadge.processing
-                      }`}
-                    >
-                      {depositStatusLabel[d.status] || d.status}
-                    </span>
-                  </div>
-                  {d.provider_txn_id && (
-                    <div className="font-mono text-[10px] text-slate-400 break-all">
-                      Txn: {d.provider_txn_id}
-                    </div>
-                  )}
-                  {d.status === "failed" && d.failure_reason && (
-                    <div className="text-[10px] text-red-600 dark:text-red-400">{d.failure_reason}</div>
-                  )}
-                  {d.status === "processing" && (
-                    <button
-                      type="button"
-                      disabled={refreshingDepositId === d.id}
-                      onClick={() => void handleRefreshDeposit(d.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3 h-3 ${refreshingDepositId === d.id ? "animate-spin" : ""}`} />
-                      Check status
-                    </button>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Desktop table */}
@@ -1099,59 +1141,86 @@ export default function PaymentApiSettings() {
                   <tr>
                     <th className="p-3">Date &amp; Time</th>
                     <th className="p-3">Member &amp; Card</th>
-                    <th className="p-3">Provider &amp; Phone</th>
+                    <th className="p-3">Method &amp; Phone</th>
                     <th className="p-3">Status</th>
                     <th className="p-3">Reference</th>
                     <th className="p-3 text-right">Amount</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {deposits.map((d) => (
-                    <tr key={d.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                      <td className="p-3 whitespace-nowrap text-slate-500">
-                        {new Date(d.created_at).toLocaleString()}
-                      </td>
-                      <td className="p-3">
-                        <div className="font-bold text-slate-800 dark:text-slate-100">{d.customer_name || "—"}</div>
-                        <div className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400">{d.qr_code}</div>
-                      </td>
-                      <td className="p-3">
-                        <div className="font-semibold text-slate-700 dark:text-slate-200">{shortProvider(d.provider)}</div>
-                        <div className="font-mono text-[10px] text-slate-400">+{d.phone}</div>
-                      </td>
-                      <td className="p-3">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded-full border text-[10px] font-bold ${
-                            depositStatusBadge[d.status] || depositStatusBadge.processing
-                          }`}
-                        >
-                          {depositStatusLabel[d.status] || d.status}
-                        </span>
-                        {d.status === "failed" && d.failure_reason && (
-                          <span className="block text-[10px] text-red-600 dark:text-red-400 max-w-[240px] mt-0.5">
-                            {d.failure_reason}
-                          </span>
-                        )}
-                        {d.status === "processing" && (
-                          <button
-                            type="button"
-                            disabled={refreshingDepositId === d.id}
-                            onClick={() => void handleRefreshDeposit(d.id)}
-                            className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                  {deposits.map((d) => {
+                    const isCash = d.payment_method === "cash" || d.provider === "CASH";
+                    const phoneDisplay = formatDepositPhone(d.phone, isCash ? "cash" : "pawapay");
+                    return (
+                      <tr key={d.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                        <td className="p-3 whitespace-nowrap text-slate-500">
+                          <div>{new Date(d.created_at).toLocaleString()}</div>
+                          {d.initiated_by && (
+                            <div className="text-[10px] text-slate-400 truncate max-w-[170px]" title={d.initiated_by}>
+                              {d.initiated_by}
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-3">
+                          <div className="font-bold text-slate-800 dark:text-slate-100">{d.customer_name || "—"}</div>
+                          {d.qr_code ? (
+                            <div className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400">{d.qr_code}</div>
+                          ) : (
+                            <div className="text-[10px] italic text-slate-400">
+                              {d.status === "processing" ? "(not saved until paid)" : "(card not saved)"}
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`inline-block px-1.5 py-0.5 rounded border text-[10px] font-bold ${
+                              isCash
+                                ? "bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700"
+                                : "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-900"
+                            }`}
                           >
-                            <RefreshCw className={`w-3 h-3 ${refreshingDepositId === d.id ? "animate-spin" : ""}`} />
-                            Check status
-                          </button>
-                        )}
-                      </td>
-                      <td className="p-3 font-mono text-[10px] text-slate-500">
-                        {d.provider_txn_id || d.provider_status || "—"}
-                      </td>
-                      <td className="p-3 text-right font-bold whitespace-nowrap text-slate-800 dark:text-slate-100">
-                        {Number(d.amount_rwf).toLocaleString()} RWF
-                      </td>
-                    </tr>
-                  ))}
+                            {shortProvider(d.provider, d.payment_method)}
+                          </span>
+                          {phoneDisplay && (
+                            <div className="font-mono text-[10px] text-slate-400 mt-0.5">{phoneDisplay}</div>
+                          )}
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                              depositStatusBadge[d.status] || depositStatusBadge.processing
+                            }`}
+                          >
+                            {depositStatusLabel[d.status] || d.status}
+                          </span>
+                          {d.status === "failed" && d.failure_reason && (
+                            <span className="block text-[10px] text-red-600 dark:text-red-400 max-w-[240px] mt-0.5">
+                              {d.failure_reason}
+                            </span>
+                          )}
+                          {d.status === "processing" && !isCash && (
+                            <button
+                              type="button"
+                              disabled={refreshingDepositId === d.id}
+                              onClick={() => void handleRefreshDeposit(d.id)}
+                              className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                            >
+                              <RefreshCw className={`w-3 h-3 ${refreshingDepositId === d.id ? "animate-spin" : ""}`} />
+                              Check status
+                            </button>
+                          )}
+                        </td>
+                        <td className="p-3 font-mono text-[10px] text-slate-500">
+                          {isCash
+                            ? d.cash_reference || "CASH_RECEIVED"
+                            : d.provider_txn_id || d.provider_status || "—"}
+                        </td>
+                        <td className="p-3 text-right font-bold whitespace-nowrap text-slate-800 dark:text-slate-100">
+                          {Number(d.amount_rwf).toLocaleString()} RWF
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

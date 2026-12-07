@@ -44,6 +44,10 @@ async function main() {
       ["payment_settings", "deposits_enabled", "TINYINT(1) NOT NULL DEFAULT 1"],
       ["payment_settings", "subscription_fee_rwf", "INT NOT NULL DEFAULT 1000"],
       ["payment_settings", "deposit_message", "VARCHAR(22) NOT NULL DEFAULT 'Mi Advantage Card'"],
+      ["subscription_deposits", "payment_method", "VARCHAR(20) NOT NULL DEFAULT 'pawapay'"],
+      ["subscription_deposits", "cash_reference", "VARCHAR(120) NOT NULL DEFAULT ''"],
+      ["subscription_deposits", "initiated_by", "VARCHAR(255) NOT NULL DEFAULT ''"],
+      ["subscription_deposits", "pending_card_json", "TEXT NULL"],
     ];
     for (const [table, col, def] of addColumns) {
       const [r]: any = await conn.query(
@@ -68,6 +72,25 @@ async function main() {
         console.log("~ referral_rewards.referee_id FK -> ON DELETE SET NULL");
       }
     }
+    // Allow subscription_deposits.customer_id NULL (for pay-before-save admin registration) and pawapay_id NULL (for CASH).
+    const [depFkRows]: any = await conn.query(
+      `SELECT k.CONSTRAINT_NAME AS name, r.DELETE_RULE AS rule
+         FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k
+         JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS r
+           ON r.CONSTRAINT_SCHEMA = k.TABLE_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+        WHERE k.TABLE_SCHEMA = ? AND k.TABLE_NAME = 'subscription_deposits' AND k.COLUMN_NAME = 'customer_id'`,
+      [MYSQL_DATABASE]);
+    for (const fk of depFkRows) {
+      if (fk.rule !== "SET NULL") {
+        await conn.query(`ALTER TABLE \`subscription_deposits\` DROP FOREIGN KEY \`${fk.name}\``);
+        await conn.query("ALTER TABLE `subscription_deposits` MODIFY COLUMN `customer_id` VARCHAR(100) NULL");
+        await conn.query(
+          "ALTER TABLE `subscription_deposits` ADD CONSTRAINT `fk_subscription_deposits_customer` FOREIGN KEY (`customer_id`) REFERENCES `customers`(`id`) ON UPDATE CASCADE ON DELETE SET NULL");
+        console.log("~ subscription_deposits.customer_id FK -> ON DELETE SET NULL");
+      }
+    }
+    await conn.query("ALTER TABLE `subscription_deposits` MODIFY COLUMN `customer_id` VARCHAR(100) NULL");
+    await conn.query("ALTER TABLE `subscription_deposits` MODIFY COLUMN `pawapay_id` VARCHAR(64) NULL");
     await conn.query(
       `UPDATE referral_rewards w JOIN customers c ON c.id = w.referee_id
           SET w.referee_name = c.name, w.referee_qr_code = c.qr_code

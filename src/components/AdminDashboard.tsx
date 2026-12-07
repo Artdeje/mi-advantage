@@ -57,6 +57,7 @@ import {
   Menu,
   X,
 } from "./AdminIcons";
+import { Banknote, Smartphone, Loader2, ArrowLeft, Phone } from "lucide-react";
 import {
   BarChart,
   Bar,
@@ -341,6 +342,40 @@ export default function AdminDashboard({
   const [custReferee, setCustReferee] = useState("");
   const [custPin, setCustPin] = useState("");
   const [custMsg, setCustMsg] = useState("");
+  const [cardDepositConfig, setCardDepositConfig] = useState<{
+    loaded: boolean;
+    enabled: boolean;
+    env: "sandbox" | "live";
+    amount_rwf: number;
+    providers: {
+      provider: string;
+      displayName: string;
+      status: string;
+      minAmount?: number;
+      maxAmount?: number;
+      ussdCode?: string;
+    }[];
+  }>({ loaded: false, enabled: false, env: "live", amount_rwf: 1000, providers: [] });
+  const [custPaymentMethod, setCustPaymentMethod] = useState<"cash" | "pawapay">("cash");
+  const [custCashRef, setCustCashRef] = useState("");
+  const [custPayerPhone, setCustPayerPhone] = useState("");
+  const [custPayerPhoneEdited, setCustPayerPhoneEdited] = useState(false);
+  const [custProvider, setCustProvider] = useState("");
+  const [custSubmitting, setCustSubmitting] = useState(false);
+  const [custCheckingStatus, setCustCheckingStatus] = useState(false);
+  const [adminPendingDeposit, setAdminPendingDeposit] = useState<{
+    deposit_id: string;
+    status: "processing" | "failed" | "completed";
+    provider_status: string;
+    amount_rwf: number;
+    phone: string;
+    provider: string;
+    provider_name: string;
+    ussd_code: string;
+    env: string;
+    message?: string;
+  } | null>(null);
+  const adminDepositPollBusyRef = useRef(false);
 
   // Filtering & Sorting for Customer Cards
   const [custSearchTerm, setCustSearchTerm] = useState("");
@@ -802,10 +837,92 @@ export default function AdminDashboard({
     link.click();
   };
 
+  const loadCardDepositConfig = async () => {
+    try {
+      const apiBase = import.meta.env.VITE_API_URL || "";
+      const res = await fetch(`${apiBase}/api/db/auth/deposit-config`);
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setCardDepositConfig({
+          loaded: true,
+          enabled: Boolean(data.enabled),
+          env: data.env === "sandbox" ? "sandbox" : "live",
+          amount_rwf: Number(data.amount_rwf) > 0 ? Number(data.amount_rwf) : 1000,
+          providers: Array.isArray(data.providers) ? data.providers : [],
+        });
+      } else {
+        setCardDepositConfig((prev) => ({ ...prev, loaded: true }));
+      }
+    } catch {
+      setCardDepositConfig((prev) => ({ ...prev, loaded: true }));
+    }
+  };
+
+  const pollAdminDepositStatus = async (depositId: string, manual = false) => {
+    if (adminDepositPollBusyRef.current) return;
+    adminDepositPollBusyRef.current = true;
+    if (manual) setCustCheckingStatus(true);
+    try {
+      const apiBase = import.meta.env.VITE_API_URL || "";
+      const headers: Record<string, string> = {};
+      const token = getSupabase().getToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(
+        `${apiBase}/api/db/customers/register-paid/${encodeURIComponent(depositId)}`,
+        { headers },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (manual) {
+          setCustMsg(data.error || "Could not check payment status right now. Try again.");
+        }
+        return;
+      }
+      if (data.status === "completed" && data.customer) {
+        const cust: Customer = data.customer;
+        const paidAmt = Number(data.amount_rwf || cardDepositConfig.amount_rwf);
+        const txnRef = data.provider_txn_id ? ` · Txn ${data.provider_txn_id}` : "";
+        resetCustomerForm();
+        await loadData();
+        flashCardListMsg(
+          `PawaPay payment verified (${paidAmt.toLocaleString()} RWF${txnRef}). Card ${cust.qr_code} saved & active — PIN ${cust.activation_pin || "(not set)"}. Share this PIN with the member; the shop asks for it before applying a discount.`,
+        );
+        return;
+      }
+      if (data.status === "failed") {
+        setAdminPendingDeposit(null);
+        setCustMsg(
+          `Payment failed — card was NOT saved. ${data.failure_reason || "Please retry or switch to CASH."}`,
+        );
+        return;
+      }
+      // Still processing — update provider status indicator
+      setAdminPendingDeposit((prev) =>
+        prev && prev.deposit_id === depositId
+          ? {
+              ...prev,
+              provider_status: String(data.provider_status || prev.provider_status || "PROCESSING"),
+            }
+          : prev,
+      );
+      if (manual) {
+        setCustMsg("");
+      }
+    } catch {
+      if (manual) {
+        setCustMsg("Network error while checking PawaPay status. Please try again.");
+      }
+    } finally {
+      adminDepositPollBusyRef.current = false;
+      if (manual) setCustCheckingStatus(false);
+    }
+  };
+
   // Generate or Update Customer QR Code details from Admin Dashboard
   const handleAdminGenerateCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!custName || !custPhone) {
+    if (custSubmitting) return;
+    if (!custName.trim() || !custPhone.trim()) {
       setCustMsg("Please enter the customer name and phone number.");
       return;
     }
@@ -841,14 +958,15 @@ export default function AdminDashboard({
     }
 
     setCustMsg("");
-    const finalValidUntil =
-      custValidUntil && custValidTime
-        ? `${custValidUntil}T${custValidTime}`
-        : custValidUntil;
 
     try {
       if (isEditingCustomer) {
-        // Update Customer card details (all members are general)
+        // Update Customer card details (no payment required when editing an existing card)
+        const finalValidUntil =
+          custValidUntil && custValidTime
+            ? `${custValidUntil}T${custValidTime}`
+            : custValidUntil;
+        setCustSubmitting(true);
         const { customer, error } = await db.updateCustomer(isEditingCustomer, {
           name: custName,
           email: custEmail,
@@ -868,32 +986,105 @@ export default function AdminDashboard({
           flashCardListMsg(`Member card details updated successfully!`);
         }
       } else {
-        // Create Customer (all members are general)
-        const { customer, error } = await db.createCustomer(
-          custName,
-          custEmail,
-          custPhone,
-          finalValidUntil,
-          {
-            customer_type: "other",
-            student_id: "",
-            university: "",
-            referee_number: refereeCode,
-            activation_pin: custPin || undefined,
-          },
-        );
-        if (error) {
-          setCustMsg(error);
-        } else if (customer) {
+        // New Card Registration — requires payment confirmation (CASH or PawaPay) before saving
+        if (custPaymentMethod === "pawapay") {
+          if (!cardDepositConfig.enabled) {
+            setCustMsg(
+              "PawaPay deposits are not currently active. Choose CASH or configure PawaPay under Settings → Payment API.",
+            );
+            return;
+          }
+          const payerPhoneToUse = (custPayerPhone || custPhone).trim();
+          if (payerPhoneToUse.replace(/\D/g, "").length < 9) {
+            setCustMsg("Enter a valid Rwandan Mobile Money payer number (e.g. +25078... or +25072...).");
+            return;
+          }
+        }
+
+        setCustSubmitting(true);
+        const apiBase = import.meta.env.VITE_API_URL || "";
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        const token = getSupabase().getToken();
+        if (token) headers.Authorization = `Bearer ${token}`;
+
+        const payload: Record<string, unknown> = {
+          name: custName.trim(),
+          email: custEmail.trim(),
+          phone: custPhone.trim(),
+          activation_pin: custPin.trim() || undefined,
+          valid_until: custValidUntil ? custValidUntil.slice(0, 10) : undefined,
+          referee_number: refereeCode,
+          payment_method: custPaymentMethod,
+        };
+        if (custPaymentMethod === "cash") {
+          payload.cash_reference = custCashRef.trim();
+        } else {
+          payload.payer_phone = (custPayerPhone || custPhone).trim();
+          if (custProvider) payload.provider = custProvider;
+        }
+
+        const res = await fetch(`${apiBase}/api/db/customers/register-paid`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+
+        if (!res.ok || data.status === "failed") {
+          const reason = data.error || data.failure_reason || "Payment failed. Please try again.";
+          const prefix =
+            data.card_saved === false || custPaymentMethod === "pawapay"
+              ? "Payment failed — card was NOT saved. "
+              : "";
+          setCustMsg(reason.startsWith("Payment failed") ? reason : `${prefix}${reason}`);
+          return;
+        }
+
+        if (data.status === "completed" && data.customer) {
+          const customer: Customer = data.customer;
+          const paidAmt = Number(data.amount_rwf || cardDepositConfig.amount_rwf);
+          const methodLabel =
+            data.payment_method === "cash"
+              ? `CASH (${paidAmt.toLocaleString()} RWF${data.cash_reference ? ` · Ref ${data.cash_reference}` : ""})`
+              : `PawaPay (${paidAmt.toLocaleString()} RWF${data.provider_txn_id ? ` · Txn ${data.provider_txn_id}` : ""})`;
           resetCustomerForm();
           await loadData();
           flashCardListMsg(
-            `Customer registered successfully! Card ${customer.qr_code} — PIN ${customer.activation_pin || "(not set)"}. Share this PIN with the member; the shop asks for it before applying a discount.`,
+            `Payment confirmed via ${methodLabel}! Card ${customer.qr_code} saved & active — PIN ${customer.activation_pin || "(not set)"}. Share this PIN with the member; the shop asks for it before applying a discount.`,
           );
+          return;
+        }
+
+        if (data.status === "processing" && data.deposit_id) {
+          setAdminPendingDeposit({
+            deposit_id: String(data.deposit_id),
+            status: "processing",
+            provider_status: String(data.provider_status || "ACCEPTED"),
+            amount_rwf: Number(data.amount_rwf || cardDepositConfig.amount_rwf),
+            phone: String(data.phone || ""),
+            provider: String(data.provider || ""),
+            provider_name: String(
+              data.provider_name ||
+                (data.provider === "MTN_MOMO_RWA"
+                  ? "MTN MoMo"
+                  : data.provider === "AIRTEL_RWA"
+                    ? "Airtel Money"
+                    : data.provider || "Mobile Money"),
+            ),
+            ussd_code: String(data.ussd_code || ""),
+            env: String(data.env || cardDepositConfig.env),
+            message: String(data.message || ""),
+          });
         }
       }
     } catch {
-      setCustMsg("Error processing customer card operation.");
+      setCustMsg(
+        isEditingCustomer
+          ? "Error updating customer card details."
+          : "Network error — card was NOT saved. Please check your connection and try again.",
+      );
+    } finally {
+      setCustSubmitting(false);
     }
   };
 
@@ -908,8 +1099,26 @@ export default function AdminDashboard({
     setCustValidUntil(d.toISOString().split("T")[0]);
     setCustValidTime("");
     setCustReferee("");
+    setCustPaymentMethod("cash");
+    setCustCashRef("");
+    setCustPayerPhone("");
+    setCustPayerPhoneEdited(false);
+    setCustProvider("");
+    setAdminPendingDeposit(null);
+    setCustSubmitting(false);
+    setCustCheckingStatus(false);
     setCustMsg("");
     setCardModalOpen(false);
+  };
+
+  const handleCloseCardModal = () => {
+    if (adminPendingDeposit?.status === "processing") {
+      const ok = confirm(
+        "A PawaPay payment prompt is still awaiting PIN confirmation. Closing this dialog will NOT cancel the prompt on the phone — if approved, the card will still be saved automatically (view under Settings → Payment API). Close anyway?",
+      );
+      if (!ok) return;
+    }
+    resetCustomerForm();
   };
 
   const handleEditCustomerClick = (c: Customer) => {
@@ -919,6 +1128,7 @@ export default function AdminDashboard({
     setCustPhone(c.phone);
     setCustReferee(c.referee_number || "");
     setCustPin(c.activation_pin || "");
+    setAdminPendingDeposit(null);
     setCardModalOpen(true);
     if (c.valid_until) {
       if (c.valid_until.includes("T")) {
@@ -1890,6 +2100,32 @@ export default function AdminDashboard({
   // Create/edit modals (full CRUD): lists stay on screen, forms open on demand
   const [shopModalOpen, setShopModalOpen] = useState(false);
   const [cardModalOpen, setCardModalOpen] = useState(false);
+
+  // Load live server card fee & PawaPay deposit status when opening QR Cards / Register New Card
+  useEffect(() => {
+    if (activeTab === "qrs" || (cardModalOpen && !isEditingCustomer)) {
+      void loadCardDepositConfig();
+    }
+  }, [activeTab, cardModalOpen, isEditingCustomer]);
+
+  // Keep PawaPay payer phone synced with customer phone until admin manually overrides it
+  useEffect(() => {
+    if (!isEditingCustomer && !custPayerPhoneEdited) {
+      setCustPayerPhone(custPhone);
+    }
+  }, [custPhone, isEditingCustomer, custPayerPhoneEdited]);
+
+  // Poll pending admin PawaPay deposit every 3 seconds until COMPLETED or FAILED
+  useEffect(() => {
+    if (!cardModalOpen || !adminPendingDeposit || adminPendingDeposit.status !== "processing") {
+      return;
+    }
+    const id = adminPendingDeposit.deposit_id;
+    const timer = window.setInterval(() => {
+      void pollAdminDepositStatus(id, false);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [cardModalOpen, adminPendingDeposit?.deposit_id, adminPendingDeposit?.status]);
   // List-level feedback (modals close on success, so confirmation lives here)
   const [shopListMsg, setShopListMsg] = useState("");
   const [cardListMsg, setCardListMsg] = useState("");
@@ -2724,20 +2960,135 @@ export default function AdminDashboard({
           >
             {/* Member card create/edit modal — Register New Card creates, row Edit updates */}
             {cardModalOpen && (
-            <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-              <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl p-6 relative">
-                <button onClick={() => resetCustomerForm()} aria-label="Close" title="Close" className="absolute top-4 right-4 p-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-500 dark:text-slate-400 cursor-pointer">
+            <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-50">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto shadow-2xl p-5 sm:p-6 relative">
+                <button
+                  type="button"
+                  onClick={handleCloseCardModal}
+                  aria-label="Close"
+                  title="Close"
+                  className="absolute top-4 right-4 p-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-500 dark:text-slate-400 cursor-pointer"
+                >
                   <X className="w-4 h-4" />
                 </button>
-              <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 mb-1 flex items-center gap-2 uppercase tracking-wider">
-                <QrCode className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+              <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 mb-1 pr-8 flex items-center gap-2 uppercase tracking-wider">
+                <QrCode className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>
                   {isEditingCustomer
                     ? "Update Member Card"
-                    : "Issue Member QR Card"}
+                    : adminPendingDeposit?.status === "processing"
+                      ? "Confirm Card Payment"
+                      : "Issue Member QR Card"}
                 </span>
               </h3>
 
+              {!isEditingCustomer && adminPendingDeposit?.status === "processing" ? (
+                <div className="mt-4 space-y-4" id="admin-pawapay-waiting">
+                  <div className="rounded-2xl border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/40 p-4 text-center space-y-2.5">
+                    <div className="w-11 h-11 rounded-full bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 flex items-center justify-center mx-auto">
+                      <Loader2 className="w-6 h-6 animate-spin" />
+                    </div>
+                    <div className="flex items-center justify-center gap-2 flex-wrap">
+                      <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        Waiting for Mobile Money PIN
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                          adminPendingDeposit.env === "live"
+                            ? "bg-emerald-600 text-white"
+                            : "bg-amber-600 text-white"
+                        }`}
+                      >
+                        {adminPendingDeposit.env === "live" ? "LIVE" : "SANDBOX"}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      Prompt sent for{" "}
+                      <strong className="text-slate-900 dark:text-white">
+                        {adminPendingDeposit.amount_rwf.toLocaleString()} RWF
+                      </strong>{" "}
+                      to{" "}
+                      <strong className="font-mono text-slate-900 dark:text-white">
+                        +{adminPendingDeposit.phone}
+                      </strong>{" "}
+                      ({adminPendingDeposit.provider_name}).
+                    </p>
+                    <p className="text-[11px] text-amber-800 dark:text-amber-300 font-semibold">
+                      This card is NOT saved yet. It will be created &amp; activated automatically once PawaPay confirms payment.
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">Member</span>
+                      <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                        {custName} ({custPhone})
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">Provider status</span>
+                      <span className="font-mono text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                        {adminPendingDeposit.provider_status || "PROCESSING"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">Auto-checking</span>
+                      <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                        Every 3 seconds…
+                      </span>
+                    </div>
+                  </div>
+
+                  {adminPendingDeposit.ussd_code && (
+                    <div className="rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/60 dark:bg-blue-950/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                      <div className="text-blue-900 dark:text-blue-200">
+                        No pop-up yet? Dial{" "}
+                        <strong className="font-mono">{adminPendingDeposit.ussd_code}</strong>{" "}
+                        on the payer&apos;s phone to approve pending requests.
+                      </div>
+                      <a
+                        href={`tel:${encodeURIComponent(adminPendingDeposit.ussd_code)}`}
+                        className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold"
+                      >
+                        <Phone className="w-3.5 h-3.5" />
+                        Dial {adminPendingDeposit.ussd_code}
+                      </a>
+                    </div>
+                  )}
+
+                  {custMsg && (
+                    <div className="text-xs font-semibold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 p-3 rounded-xl border border-red-200 dark:border-red-900 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span className="break-words">{custMsg}</span>
+                    </div>
+                  )}
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <button
+                      type="button"
+                      disabled={custCheckingStatus}
+                      onClick={() => void pollAdminDepositStatus(adminPendingDeposit.deposit_id, true)}
+                      className="flex-1 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${custCheckingStatus ? "animate-spin" : ""}`} />
+                      {custCheckingStatus ? "Checking…" : "Check Payment Status"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminPendingDeposit(null);
+                        setCustMsg(
+                          "Returned to form — card was NOT saved yet. The earlier prompt may still be pending on the phone; if paid, the card is created automatically (check Settings → Payment API).",
+                        );
+                      }}
+                      className="py-2.5 px-3.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      Back / Switch Payment
+                    </button>
+                  </div>
+                </div>
+              ) : (
               <form
                 onSubmit={handleAdminGenerateCustomer}
                 className="space-y-4 mt-4"
@@ -2756,7 +3107,7 @@ export default function AdminDashboard({
                   />
                 </div>
 
-                                <div>
+                <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
                     Phone Number
                   </label>
@@ -2807,7 +3158,33 @@ export default function AdminDashboard({
                   </p>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                {isEditingCustomer ? (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                        Expiry Date
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={custValidUntil}
+                        onChange={(e) => setCustValidUntil(e.target.value)}
+                        className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                        Expiry Time (Optional)
+                      </label>
+                      <input
+                        type="time"
+                        value={custValidTime}
+                        onChange={(e) => setCustValidTime(e.target.value)}
+                        className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"
+                      />
+                    </div>
+                  </div>
+                ) : (
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
                       Expiry Date
@@ -2820,18 +3197,7 @@ export default function AdminDashboard({
                       className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
-                      Expiry Time (Optional)
-                    </label>
-                    <input
-                      type="time"
-                      value={custValidTime}
-                      onChange={(e) => setCustValidTime(e.target.value)}
-                      className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"
-                    />
-                  </div>
-                </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
@@ -2849,12 +3215,210 @@ export default function AdminDashboard({
                   </p>
                 </div>
 
+                {/* Required Payment Choice (new cards only — editing never re-charges) */}
+                {!isEditingCustomer && (
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 sm:p-4 space-y-3" id="admin-card-payment-section">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                        Required Card Payment
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                        Fee: {cardDepositConfig.amount_rwf.toLocaleString()} RWF
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustPaymentMethod("cash");
+                          setCustMsg("");
+                        }}
+                        className={`text-left p-3 rounded-xl border transition-all cursor-pointer ${
+                          custPaymentMethod === "cash"
+                            ? "border-emerald-600 bg-white dark:bg-slate-900 ring-2 ring-emerald-500/20 shadow-xs"
+                            : "border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-slate-900/40 hover:bg-white dark:hover:bg-slate-900"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+                            <Banknote className={`w-4 h-4 shrink-0 ${custPaymentMethod === "cash" ? "text-emerald-600" : "text-slate-400"}`} />
+                            CASH
+                          </span>
+                          {custPaymentMethod === "cash" && (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          )}
+                        </div>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
+                          Cash received at desk
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustPaymentMethod("pawapay");
+                          setCustMsg("");
+                        }}
+                        className={`text-left p-3 rounded-xl border transition-all cursor-pointer ${
+                          custPaymentMethod === "pawapay"
+                            ? "border-emerald-600 bg-white dark:bg-slate-900 ring-2 ring-emerald-500/20 shadow-xs"
+                            : "border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-slate-900/40 hover:bg-white dark:hover:bg-slate-900"
+                        } ${cardDepositConfig.loaded && !cardDepositConfig.enabled ? "opacity-70" : ""}`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+                            <Smartphone className={`w-4 h-4 shrink-0 ${custPaymentMethod === "pawapay" ? "text-emerald-600" : "text-slate-400"}`} />
+                            PawaPay
+                          </span>
+                          {custPaymentMethod === "pawapay" ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          ) : cardDepositConfig.enabled ? (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                              {cardDepositConfig.env === "live" ? "Live" : "Test"}
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
+                          MTN MoMo / Airtel Money
+                        </p>
+                      </button>
+                    </div>
+
+                    {custPaymentMethod === "cash" ? (
+                      <div className="space-y-1.5 pt-1">
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
+                          Receipt / Reference #{" "}
+                          <span className="text-slate-400 normal-case">(Optional)</span>
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={120}
+                          placeholder="e.g. RCPT-042 or drawer note"
+                          value={custCashRef}
+                          onChange={(e) => setCustCashRef(e.target.value)}
+                          className="w-full px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Clicking below confirms you collected{" "}
+                          <strong>{cardDepositConfig.amount_rwf.toLocaleString()} RWF</strong> in cash and logs it under Settings → Payment API.
+                        </p>
+                      </div>
+                    ) : cardDepositConfig.loaded && !cardDepositConfig.enabled ? (
+                      <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 p-3 text-[11px] text-amber-800 dark:text-amber-300 space-y-2">
+                        <p>
+                          PawaPay card registration deposits are currently unavailable. Enable them in{" "}
+                          <strong>Settings → Payment API</strong> or switch to <strong>CASH</strong>.
+                        </p>
+                        {!isManager && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              resetCustomerForm();
+                              handleTabClick("payments");
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold cursor-pointer"
+                          >
+                            Open Payment API Settings
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5 pt-1">
+                        <div
+                          className={`px-2.5 py-1.5 rounded-lg text-[10px] font-semibold border ${
+                            cardDepositConfig.env === "live"
+                              ? "bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900"
+                              : "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900"
+                          }`}
+                        >
+                          {cardDepositConfig.env === "live"
+                            ? "LIVE mode — sends a real Mobile Money prompt. The card is saved ONLY after payment succeeds."
+                            : "SANDBOX mode — test Mobile Money prompt. The card is saved ONLY after payment succeeds."}
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                            Payer Mobile Money Number <span className="text-red-500">*</span>
+                          </label>
+                          <input
+                            type="tel"
+                            required={custPaymentMethod === "pawapay"}
+                            placeholder="+25078... or +25072..."
+                            value={custPayerPhone}
+                            onChange={(e) => {
+                              setCustPayerPhone(e.target.value);
+                              setCustPayerPhoneEdited(true);
+                            }}
+                            className="w-full px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono font-semibold text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          />
+                          <p className="text-[10px] text-slate-400 mt-0.5">
+                            Defaults to the member&apos;s phone, or enter the admin&apos;s own MTN MoMo / Airtel Money line.
+                          </p>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                            Network Provider
+                          </label>
+                          <select
+                            value={custProvider}
+                            onChange={(e) => setCustProvider(e.target.value)}
+                            className="w-full px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          >
+                            <option value="">Auto-detect (MTN MoMo / Airtel Money)</option>
+                            {cardDepositConfig.providers.map((p) => (
+                              <option
+                                key={p.provider}
+                                value={p.provider}
+                                disabled={p.status === "CLOSED"}
+                              >
+                                {p.displayName}
+                                {p.status === "CLOSED"
+                                  ? " (Temporarily unavailable)"
+                                  : p.status === "DELAYED"
+                                    ? " (Delayed)"
+                                    : ""}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {custMsg && (
+                  <div className="text-xs font-bold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 p-3 rounded-xl border border-red-200 dark:border-red-900 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="break-words">{custMsg}</span>
+                  </div>
+                )}
+
                 <div className="flex gap-2">
                   <button
                     type="submit"
-                    className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-sm cursor-pointer"
+                    disabled={
+                      custSubmitting ||
+                      (!isEditingCustomer &&
+                        custPaymentMethod === "pawapay" &&
+                        cardDepositConfig.loaded &&
+                        !cardDepositConfig.enabled)
+                    }
+                    className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-sm cursor-pointer inline-flex items-center justify-center gap-1.5"
                   >
-                    {isEditingCustomer ? "Update Card" : "Save & Compile Card"}
+                    {custSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+                    <span>
+                      {isEditingCustomer
+                        ? custSubmitting
+                          ? "Updating…"
+                          : "Update Card"
+                        : custPaymentMethod === "cash"
+                          ? custSubmitting
+                            ? "Saving Paid Card…"
+                            : `Confirm Cash (${cardDepositConfig.amount_rwf.toLocaleString()} RWF) & Save Card`
+                          : custSubmitting
+                            ? "Sending PIN Prompt…"
+                            : `Pay ${cardDepositConfig.amount_rwf.toLocaleString()} RWF via PawaPay & Save Card`}
+                    </span>
                   </button>
                   {isEditingCustomer && (
                     <button
@@ -2866,13 +3430,8 @@ export default function AdminDashboard({
                     </button>
                   )}
                 </div>
-
-                {custMsg && (
-                  <p className="text-xs text-center font-bold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 p-2.5 rounded-xl border border-red-100 dark:border-red-900">
-                    {custMsg}
-                  </p>
-                )}
               </form>
+              )}
               </div>
             </div>
             )}

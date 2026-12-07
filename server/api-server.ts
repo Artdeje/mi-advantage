@@ -1447,6 +1447,12 @@ app.post("/api/db/:table", async (req, res) => {
   if (!canAccessTable(req.session, table, "create")) {
     res.status(403).json({ error: "Insufficient permissions." }); return;
   }
+  if (table === "customers") {
+    res.status(400).json({
+      error: "New cards require payment confirmation (CASH or PawaPay). Use the Register New Card form.",
+    });
+    return;
+  }
 
   const body = req.body;
   const rows = Array.isArray(body) ? body : [body];

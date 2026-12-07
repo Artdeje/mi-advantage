@@ -226,29 +226,35 @@ CREATE TABLE IF NOT EXISTS payment_settings (
     updated_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
--- Server-only member card subscription deposit ledger (PawaPay v2 collections).
+-- Server-only member card registration payment ledger (PawaPay v2 deposits + Cash).
+-- customer_id is NULL while an admin PawaPay deposit is still awaiting PIN confirmation;
+-- the customer row is inserted atomically ONLY once PawaPay verifies COMPLETED.
 CREATE TABLE IF NOT EXISTS subscription_deposits (
     id VARCHAR(100) PRIMARY KEY,
-    customer_id VARCHAR(100) NOT NULL,
+    customer_id VARCHAR(100) NULL,
     qr_code VARCHAR(50) NOT NULL DEFAULT '',
     customer_name VARCHAR(255) NOT NULL DEFAULT '',
     amount_rwf INT NOT NULL,
     currency VARCHAR(10) NOT NULL DEFAULT 'RWF',
-    phone VARCHAR(30) NOT NULL,
-    provider VARCHAR(40) NOT NULL,
-    pawapay_id VARCHAR(64) NOT NULL,
+    payment_method VARCHAR(20) NOT NULL DEFAULT 'pawapay',
+    cash_reference VARCHAR(120) NOT NULL DEFAULT '',
+    initiated_by VARCHAR(255) NOT NULL DEFAULT '',
+    phone VARCHAR(30) NOT NULL DEFAULT '',
+    provider VARCHAR(40) NOT NULL DEFAULT '',
+    pawapay_id VARCHAR(64) NULL,
     env VARCHAR(20) NOT NULL DEFAULT 'live',
     status VARCHAR(20) NOT NULL DEFAULT 'processing',
     provider_status VARCHAR(30) NOT NULL DEFAULT 'SUBMITTING',
     provider_txn_id VARCHAR(100) NOT NULL DEFAULT '',
     failure_code VARCHAR(80) NOT NULL DEFAULT '',
     failure_reason VARCHAR(500) NOT NULL DEFAULT '',
+    pending_card_json TEXT NULL,
     created_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
     completed_at DATETIME(3) NULL,
     UNIQUE KEY uq_deposits_pawapay (pawapay_id),
     INDEX idx_deposits_customer (customer_id, created_at),
     INDEX idx_deposits_status (status, created_at),
-    FOREIGN KEY (customer_id) REFERENCES customers(id) ON UPDATE CASCADE ON DELETE CASCADE
+    FOREIGN KEY (customer_id) REFERENCES customers(id) ON UPDATE CASCADE ON DELETE SET NULL
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 INSERT IGNORE INTO customization (id, theme_color, title, subtitle, home_h1, home_h2, home_p)
