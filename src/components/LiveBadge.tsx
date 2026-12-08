@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { RefreshCw } from "./AdminIcons";
+import CircularLoader from "./CircularLoader";
 import type { LiveRefreshState } from "../lib/useLiveRefresh";
 
 /**
  * Small live-data indicator for dashboards.
- * Shows a pulsing dot, the poll interval, and how long ago the data changed.
+ * Shows a pulsing dot, the 2s sync status, and how long ago data synced.
  * Clicking toggles the user pause; the refresh icon forces an immediate poll.
  */
 export default function LiveBadge({
@@ -35,27 +36,29 @@ export default function LiveBadge({
     : userPaused
       ? "Paused"
       : secondsAgo === null
-        ? "Live"
+        ? "Live · 2s"
         : secondsAgo <= 2
-          ? "Live"
+          ? "Live · 2s"
           : `Live · ${secondsAgo}s`;
 
   return (
-    <span className="inline-flex items-center gap-1.5">
+    <span className="inline-flex items-center gap-1 shrink-0">
       <button
         type="button"
         onClick={toggleUserPause}
         title={
           userPaused
-            ? "Resume the 2-second live refresh"
+            ? "Resume 2-second live sync"
             : error
-              ? `Live refresh error: ${error}. Click to pause.`
-              : `Live data · refreshed ${secondsAgo ?? 0}s ago. Click to pause.`
+              ? `Live sync error: ${error}. Click to pause.`
+              : `Synced every 2s · updated ${secondsAgo ?? 0}s ago. Click to pause.`
         }
-        aria-label={userPaused ? "Resume live refresh" : "Pause live refresh"}
-        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase tracking-wider cursor-pointer transition-colors ${tone}`}
+        aria-label={userPaused ? "Resume live sync" : "Pause live sync"}
+        className={`inline-flex items-center gap-1.5 rounded-full border font-bold uppercase tracking-wider whitespace-nowrap cursor-pointer active:scale-95 transition-all ${
+          compact ? "px-2 py-0.5 text-[9px] sm:text-[10px]" : "px-2.5 py-1 text-[10px]"
+        } ${tone}`}
       >
-        <span className="relative flex h-1.5 w-1.5">
+        <span className="relative flex h-1.5 w-1.5 shrink-0">
           {!paused && !error && (
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
           )}
@@ -65,16 +68,21 @@ export default function LiveBadge({
             }`}
           />
         </span>
-        {!compact && <span>{label}</span>}
+        <span>{label}</span>
       </button>
       <button
         type="button"
         onClick={refreshNow}
-        title="Refresh now"
-        aria-label="Refresh data now"
-        className="p-1 rounded-full text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+        disabled={isRefreshing}
+        title="Sync now"
+        aria-label="Sync data now"
+        className="p-1.5 rounded-full text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-95 transition-all cursor-pointer inline-flex items-center justify-center"
       >
-        <RefreshCw className={`w-3 h-3 ${isRefreshing ? "animate-spin" : ""}`} />
+        {isRefreshing ? (
+          <CircularLoader inline size="xs" tone="emerald" />
+        ) : (
+          <RefreshCw className="w-3.5 h-3.5" />
+        )}
       </button>
     </span>
   );

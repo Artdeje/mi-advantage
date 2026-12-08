@@ -526,6 +526,16 @@ export class SupabaseDatabaseService {
     }
   }
 
+  async getPartnersLite(): Promise<Shop[]> {
+    try {
+      const { data, error } = await getSupabase().get<Shop[]>("/api/db/partners?lite=1");
+      if (error || !data) return [];
+      return data;
+    } catch {
+      return [];
+    }
+  }
+
   // Lightweight shop projection for the 2-second dashboard polls: skips the
   // base64 profile pictures and private documents. Falls back to the columns
   // that predate the v7 migration when those are not present yet.

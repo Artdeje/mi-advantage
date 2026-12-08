@@ -257,6 +257,8 @@ const PUBLIC_POST_PATHS = new Set([
   "/api/db/auth/predict-deposit-provider",
   "/api/db/auth/initiate-deposit",
   "/api/db/auth/deposit-status",
+  "/api/db/auth/register-paid",
+  "/api/db/auth/register-paid/status",
   "/api/pawapay/callback", // self-verifies by re-fetching status from PawaPay (deposits & payouts)
 ]);
 
@@ -900,104 +902,19 @@ app.post("/api/db/auth/reset-password", async (req, res) => {
   } catch (err: any) { safeInternalError(res, err, "reset-password"); }
 });
 
-// --- Public: Customer self-registration (rate-limited, crypto PIN) ---
+// --- Public: Customer self-registration ---
+// Pay-before-save enforced: unpaid cards are no longer created on /join.
+// Call POST /api/db/auth/register-paid so the card is only created once PawaPay
+// verifies COMPLETED.
 app.post("/api/db/auth/register-customer", async (req, res) => {
   const rl = authRateLimit.check(clientIpOf(req));
   if (!rl.allowed) {
     res.status(429).json({ error: `Too many registration attempts. Try again in ${rl.retryAfterSec}s.` });
     return;
   }
-
-  try {
-    const { name, phone, customer_type, student_id, university, referee_number, activation_pin } = req.body || {};
-    const cleanName = String(name || "").trim();
-    const cleanPhone = String(phone || "").trim();
-    if (!cleanName || !cleanPhone) {
-      res.status(400).json({ error: "Full name and phone number are required." }); return;
-    }
-    if (cleanName.length > 120 || cleanPhone.length > 30) {
-      res.status(400).json({ error: "Name or phone number is too long." }); return;
-    }
-    const type = customer_type === "student" ? "student" : "other";
-    const cleanStudentId = String(student_id || "").trim();
-    const cleanUniversity = String(university || "").trim();
-    if (type === "student" && (!cleanStudentId || !cleanUniversity)) {
-      res.status(400).json({ error: "Student ID and university are required for student members." }); return;
-    }
-    const { data: dup, error: dupErr } = await getDb()
-      .from("customers").select("id").eq("phone", cleanPhone).limit(1);
-    if (dupErr) throw dupErr;
-    if ((dup || []).length > 0) {
-      res.status(409).json({ error: "This phone number is already registered. Use your Card ID at the scan terminal." }); return;
-    }
-    let refCode = String(referee_number || "").trim().toUpperCase();
-    if (refCode) {
-      if (!/^CUST-\d{3,}$/.test(refCode) && !/^CUST-\d{4}$/.test(refCode)) {
-        res.status(400).json({ error: "Referrer code must be a valid CARD ID (e.g. CUST-001)." }); return;
-      }
-      const { data: refRows, error: refErr } = await getDb()
-        .from("customers").select("id").ilike("qr_code", escapeLike(refCode)).limit(1);
-      if (refErr) throw refErr;
-      if ((refRows || []).length === 0) {
-        res.status(400).json({ error: `Referrer ${refCode} not found. Check the CARD ID and retry.` }); return;
-      }
-    } else {
-      refCode = "";
-    }
-    const taken = new Set<string>();
-    const PAGE = 1000;
-    for (let from = 0; ; from += PAGE) {
-      const { data: codeRows, error: codeErr } = await getDb()
-        .from("customers").select("qr_code").range(from, from + PAGE - 1);
-      if (codeErr) throw codeErr;
-      const batch = codeRows || [];
-      for (const r of batch) taken.add(String((r as any).qr_code || "").toUpperCase().trim());
-      if (batch.length < PAGE) break;
-    }
-    const usedNums = new Set<number>();
-    for (const c of taken) {
-      const m = /^CUST-(\d+)$/.exec(c);
-      if (m) usedNums.add(parseInt(m[1], 10));
-    }
-    let n = 1;
-    let code = "";
-    while (true) {
-      const candidate = `CUST-${String(n).padStart(3, "0")}`;
-      if (!taken.has(candidate) && !usedNums.has(n)) { code = candidate; break; }
-      n++;
-      if (n > 99999) { code = `CUST-${Date.now().toString().slice(-6)}`; break; }
-    }
-    const id = uid("cust");
-    const onlineUntil = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
-    const cleanPin = String(activation_pin || "").trim();
-    const activationPin = /^\d{4}$/.test(cleanPin) ? cleanPin : generatePin();
-    const customerRow: Record<string, any> = {
-      id, name: cleanName, phone: cleanPhone, qr_code: code, valid_until: onlineUntil,
-      customer_type: type, student_id: type === "student" ? cleanStudentId : "",
-      university: type === "student" ? cleanUniversity : "", referee_number: refCode,
-      card_status: "suspended", credit_status: "pending", subscription_status: "unpaid",
-      activation_pin: activationPin,
-    };
-    let { error: custErr } = await getDb().from("customers").insert(customerRow);
-    if (custErr && isEmailNotNullError(custErr)) {
-      customerRow.email = `card-${code.toLowerCase()}@cards.mi-advantage.local`;
-      const retry = await getDb().from("customers").insert(customerRow);
-      custErr = retry.error;
-    }
-    if (custErr) throw custErr;
-    try {
-      await getDb().from("audit_logs").insert({
-        id: uid("log"), action: "Customer Self-Registered", user_role: "System",
-        user_email: "self-registration",
-        details: `Online card ${code} issued to ${cleanName} (${cleanPhone}). 14-day online access, subscription unpaid.`,
-      });
-    } catch { /* audit is best-effort */ }
-    const { data: created, error: createdErr } = await getDb()
-      .from("customers").select("*").eq("id", id).maybeSingle();
-    if (createdErr) throw createdErr;
-    // Member just registered — return their own newly issued record (including their chosen PIN)
-    res.json({ customer: created ? { ...created, has_pin: true } : null });
-  } catch (err: any) { safeInternalError(res, err, "register-customer"); }
+  res.status(400).json({
+    error: "Card registration requires Mobile Money (PawaPay) payment before saving. Complete payment on /join.",
+  });
 });
 
 // --- Public: Subscription payment claim submission ---
@@ -1329,18 +1246,22 @@ const PUBLIC_PARTNER_FIELDS = [
   "description", "profile_picture", "qr_code", "status", "created_at",
 ] as const;
 
-app.get("/api/db/partners", async (_req, res) => {
+app.get("/api/db/partners", async (req, res) => {
   try {
+    const lite = req.query.lite === "1" || req.query.lite === "true";
+    const cols = lite
+      ? PUBLIC_PARTNER_FIELDS.filter((k) => k !== "profile_picture")
+      : PUBLIC_PARTNER_FIELDS;
     const { data, error } = await getDb()
       .from("shops")
-      .select("*")
+      .select(cols.join(", "))
       .eq("status", "approved")
       .order("created_at", { ascending: false });
     if (error) throw error;
     const rows = coerceNumerics("shops", (data || []) as any[]);
     const out = (rows as any[]).map((row) => {
       const safe: Record<string, unknown> = {};
-      for (const key of PUBLIC_PARTNER_FIELDS) safe[key] = row?.[key] ?? null;
+      for (const key of cols) safe[key] = row?.[key] ?? null;
       return safe;
     });
     res.json(out);

@@ -3,6 +3,7 @@ import { db } from "../lib/supabase";
 import { Customization } from "../types";
 import { Lock as LockIcon, Mail as MailIcon, Eye as EyeIcon, EyeOff as EyeOffIcon, KeyRound as KeyRoundIcon, QrCode as QrCodeIcon } from "../components/AdminIcons";
 import ThemeToggle from "../components/ThemeToggle";
+import CircularLoader from "../components/CircularLoader";
 import { useSearchParams } from "react-router-dom";
 
 export default function LoginPage({ onLoginSuccess }: { onLoginSuccess: (role: "admin" | "shop", redirect?: string) => void }) {
@@ -340,17 +341,28 @@ export default function LoginPage({ onLoginSuccess }: { onLoginSuccess: (role: "
               </button>
             </div>
           </div>
-          <button type="submit" disabled={authLoading} className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-semibold cursor-pointer flex items-center justify-center gap-2">
-            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" x2="3" y1="12" y2="12"/></svg>
-            <span>{authLoading ? 'Signing in...' : 'Sign In'}</span>
+          <button type="submit" disabled={authLoading} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-70 text-white rounded-xl text-sm font-semibold cursor-pointer flex items-center justify-center gap-2 transition-all">
+            {authLoading ? (
+              <CircularLoader inline size="xs" tone="white" label="Signing in…" />
+            ) : (
+              <>
+                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" x2="3" y1="12" y2="12"/></svg>
+                <span>Sign In</span>
+              </>
+            )}
           </button>
         </form>
 
-        <div className="border-t border-slate-100 dark:border-slate-800 pt-4 space-y-3 text-center text-xs">
-          <p className="text-slate-500 dark:text-slate-400">Don't have an account?</p>
+        <div className="border-t border-slate-100 dark:border-slate-800 pt-4 space-y-2.5 text-center text-xs">
+          <p className="text-slate-500 dark:text-slate-400">Own a business and want to join our partner network?</p>
           <div className="flex flex-col sm:flex-row gap-2">
-            <a href="/register" className="flex-1 py-2 px-4 border border-purple-200 dark:border-purple-900 text-purple-700 dark:text-purple-300 rounded-xl font-semibold hover:bg-purple-50 dark:hover:bg-purple-900/40 transition-colors">Create Admin Account</a>
+            <a href="/register-shop" className="flex-1 py-2.5 px-4 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50/50 dark:bg-emerald-950/30 rounded-xl font-semibold hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40 active:scale-[0.99] transition-all">
+              Register Partner Shop
+            </a>
           </div>
+          <p className="text-[11px] text-slate-400">
+            Admin accounts are created by a Super Administrator inside Settings → Admins.
+          </p>
         </div>
 
         {loginError && <div className="bg-red-50 dark:bg-red-950/50 border border-red-100 dark:border-red-900 text-red-600 dark:text-red-400 p-3 rounded-xl text-xs text-center">{loginError}</div>}

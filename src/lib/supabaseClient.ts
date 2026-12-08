@@ -108,9 +108,12 @@ class ApiClient {
     try {
       const res = await fetch(`${this.baseUrl}/api/db/auth/validate`, {
         headers: this.authHeaders(),
+        cache: "no-store",
       });
-      // If the server returns 401, the session is invalid
-      return res.status < 300;
+      // Only treat explicit 401/403 as an expired/invalid session; transient
+      // 5xx/429/proxy hiccups must not kick an active user back to /login.
+      if (res.status === 401 || res.status === 403) return false;
+      return true;
     } catch {
       return true;
     }

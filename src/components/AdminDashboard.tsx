@@ -57,7 +57,7 @@ import {
   Menu,
   X,
 } from "./AdminIcons";
-import { Banknote, Smartphone, Loader2, ArrowLeft, Phone } from "lucide-react";
+import { Banknote, Smartphone, ArrowLeft, Phone } from "lucide-react";
 import {
   BarChart,
   Bar,
@@ -80,6 +80,7 @@ import { useLiveRefresh } from "../lib/useLiveRefresh";
 import { QRCodeCanvas } from "qrcode.react";
 import ThemeToggle from "./ThemeToggle";
 import LiveBadge from "./LiveBadge";
+import CircularLoader from "./CircularLoader";
 import ReferralsPanel, { ReferralMetricsStrip } from "./ReferralsPanel";
 import PaymentApiSettings from "./PaymentApiSettings";
 import ShopCounterQr, { downloadShopQrSvg, printShopQrSvg } from "./ShopCounterQr";
@@ -166,6 +167,9 @@ const SHOP_KEY_FIELDS: (keyof Shop)[] = [
 ];
 const CUSTOMER_KEY_FIELDS: (keyof Customer)[] = [
   "name",
+  "phone",
+  "email",
+  "referee_number",
   "card_status",
   "valid_until",
   "credit_status",
@@ -304,6 +308,7 @@ export default function AdminDashboard({
   );
   const [adminsList, setAdminsList] = useState<Admin[]>([]);
   const [currentAdminRole, setCurrentAdminRole] = useState<'super_admin' | 'admin' | 'manager'>('admin');
+  const [initialLoading, setInitialLoading] = useState(true);
 
   // Admin Account CRUD Form state
   const [isEditingAdmin, setIsEditingAdmin] = useState<string | null>(null); // admin ID or null for creation
@@ -333,11 +338,9 @@ export default function AdminDashboard({
   const [custName, setCustName] = useState("");
   const [custEmail, setCustEmail] = useState("");
   const [custPhone, setCustPhone] = useState("");
-  const [custValidUntil, setCustValidUntil] = useState(() => {
-    const d = new Date();
-    d.setMonth(d.getMonth() + 3);
-    return d.toISOString().split("T")[0];
-  });
+  const [custValidUntil, setCustValidUntil] = useState(() =>
+    new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
+  );
   const [custValidTime, setCustValidTime] = useState("");
   const [custReferee, setCustReferee] = useState("");
   const [custPin, setCustPin] = useState("");
@@ -554,76 +557,15 @@ export default function AdminDashboard({
       db.currentUser = null;
       onLogout?.();
     }
+    setInitialLoading(false);
   };
 
   // --- Live polling (2s) -------------------------------------------------
-  // Tracks the last full reconciliation per dataset so incremental polls stay
-  // cheap while edits/deletions are still picked up periodically. Polls only
-  // the ACTIVE tab's data and never re-seeds form inputs.
-  const liveRef = useRef({ salesFullAt: 0, customersFullAt: 0, logsFullAt: 0 });
-
+  // Polls the active tab's lightweight projection every 2 seconds so inserts,
+  // edits, status changes, and deletions all appear promptly without ever
+  // overwriting unsaved form inputs or flashing spinners.
   const refreshLive = async () => {
-    const now = Date.now();
-
-    if (activeTab === "analytics") {
-      const newestSale = sales[0]?.created_at || "";
-      const newestCustomer = customers[0]?.created_at || "";
-      const fullSales = !newestSale || now - liveRef.current.salesFullAt > 15000;
-      const fullCustomers = !newestCustomer || now - liveRef.current.customersFullAt > 15000;
-      if (fullSales) liveRef.current.salesFullAt = now;
-      if (fullCustomers) liveRef.current.customersFullAt = now;
-
-      const [salesR, custR, shopR] = await Promise.allSettled([
-        fullSales ? db.getSales() : db.getSalesSince(newestSale),
-        fullCustomers ? db.getCustomersLite() : db.getCustomersSince(newestCustomer),
-        db.getShopsLite(),
-      ]);
-
-      if (salesR.status === "fulfilled") {
-        const incoming = salesR.value;
-        setSales((prev) => {
-          if (fullSales) {
-            return rowsKey(prev, SALES_KEY_FIELDS) === rowsKey(incoming, SALES_KEY_FIELDS)
-              ? prev
-              : incoming;
-          }
-          return mergeNewRows(prev, incoming, true);
-        });
-      }
-      if (custR.status === "fulfilled") {
-        const incoming = custR.value;
-        setCustomers((prev) => {
-          if (fullCustomers) {
-            const merged = incoming.map((row) => {
-              const existing = prev.find((p) => p.id === row.id);
-              return existing ? { ...existing, ...row } : row;
-            });
-            return rowsKey(prev, CUSTOMER_KEY_FIELDS) === rowsKey(merged, CUSTOMER_KEY_FIELDS)
-              ? prev
-              : merged;
-          }
-          return mergeNewRows(prev, incoming, true);
-        });
-      }
-      if (shopR.status === "fulfilled") {
-        const incoming = shopR.value;
-        setShops((prev) => {
-          const merged = incoming.map((row) => {
-            const existing = prev.find((p) => p.id === row.id);
-            return existing ? { ...existing, ...row } : row;
-          });
-          return rowsKey(prev, SHOP_KEY_FIELDS) === rowsKey(merged, SHOP_KEY_FIELDS)
-            ? prev
-            : merged;
-        });
-      }
-      return;
-    }
-
-    if (activeTab === "shops") {
-      // Poll the light projection and merge into the rows loaded on first
-      // paint, so base64 logos and private documents are never re-downloaded.
-      const incoming = await db.getShopsLite();
+    const mergeShops = (incoming: Shop[]) => {
       setShops((prev) => {
         const merged = incoming.map((row) => {
           const existing = prev.find((p) => p.id === row.id);
@@ -633,42 +575,57 @@ export default function AdminDashboard({
           ? prev
           : merged;
       });
+    };
+
+    const mergeCustomers = (incoming: Customer[]) => {
+      setCustomers((prev) => {
+        const merged = incoming.map((row) => {
+          const existing = prev.find((p) => p.id === row.id);
+          return existing ? { ...existing, ...row } : row;
+        });
+        return rowsKey(prev, CUSTOMER_KEY_FIELDS) === rowsKey(merged, CUSTOMER_KEY_FIELDS)
+          ? prev
+          : merged;
+      });
+    };
+
+    const mergeSales = (incoming: Sale[]) => {
+      setSales((prev) =>
+        rowsKey(prev, SALES_KEY_FIELDS) === rowsKey(incoming, SALES_KEY_FIELDS)
+          ? prev
+          : incoming,
+      );
+    };
+
+    if (activeTab === "analytics") {
+      const [salesR, custR, shopR] = await Promise.allSettled([
+        db.getSales(),
+        db.getCustomersLite(),
+        db.getShopsLite(),
+      ]);
+      if (salesR.status === "fulfilled") mergeSales(salesR.value);
+      if (custR.status === "fulfilled") mergeCustomers(custR.value);
+      if (shopR.status === "fulfilled") mergeShops(shopR.value);
+      return;
+    }
+
+    if (activeTab === "shops") {
+      mergeShops(await db.getShopsLite());
       return;
     }
 
     if (activeTab === "qrs" || activeTab === "referrers") {
-      const newest = customers[0]?.created_at || "";
-      const full = !newest || now - liveRef.current.customersFullAt > 30000;
-      if (full) liveRef.current.customersFullAt = now;
-      const incoming = full ? await db.getCustomersLite() : await db.getCustomersSince(newest);
-      setCustomers((prev) => {
-        if (full) {
-          const merged = incoming.map((row) => {
-            const existing = prev.find((p) => p.id === row.id);
-            return existing ? { ...existing, ...row } : row;
-          });
-          return rowsKey(prev, CUSTOMER_KEY_FIELDS) === rowsKey(merged, CUSTOMER_KEY_FIELDS)
-            ? prev
-            : merged;
-        }
-        return mergeNewRows(prev, incoming, true);
-      });
+      mergeCustomers(await db.getCustomersLite());
       return;
     }
 
     if (activeTab === "audits") {
-      const newest = logs[0]?.created_at || "";
-      const full = !newest || now - liveRef.current.logsFullAt > 30000;
-      if (full) liveRef.current.logsFullAt = now;
-      const incoming = full ? await db.getAuditLogs() : await db.getAuditLogsSince(newest);
-      setLogs((prev) => {
-        if (full) {
-          return rowsKey(prev, LOG_KEY_FIELDS) === rowsKey(incoming, LOG_KEY_FIELDS)
-            ? prev
-            : incoming;
-        }
-        return mergeNewRows(prev, incoming, true);
-      });
+      const incoming = await db.getAuditLogs();
+      setLogs((prev) =>
+        rowsKey(prev, LOG_KEY_FIELDS) === rowsKey(incoming, LOG_KEY_FIELDS)
+          ? prev
+          : incoming,
+      );
       return;
     }
 
@@ -681,26 +638,42 @@ export default function AdminDashboard({
     }
 
     if (activeTab === "reports") {
-      const newest = sales[0]?.created_at || "";
-      const incoming = newest ? await db.getSalesSince(newest) : await db.getSales();
-      setSales((prev) => mergeNewRows(prev, incoming, true));
+      const [salesR, shopR] = await Promise.allSettled([db.getSales(), db.getShopsLite()]);
+      if (salesR.status === "fulfilled") mergeSales(salesR.value);
+      if (shopR.status === "fulfilled") mergeShops(shopR.value);
     }
-    // "customization" intentionally has no live poll: it would overwrite the
-    // admin's unsaved branding inputs.
+    // "customization" skips re-seeding form fields so unsaved edits are never overwritten;
+    // "payments" has its own 2-second deposit log live sync inside PaymentApiSettings.
   };
 
+  const hasLoadedInitiallyRef = useRef(false);
   useEffect(() => {
-    loadData().catch((err) => console.error("AdminDashboard useEffect error:", err));
+    if (!hasLoadedInitiallyRef.current) {
+      hasLoadedInitiallyRef.current = true;
+      loadData().catch((err) => {
+        console.error("AdminDashboard initial load error:", err);
+        setInitialLoading(false);
+      });
+      return;
+    }
+    // Subsequent tab switches stay instant: run the tab's lightweight sync
+    // instead of firing a 7-query full reload burst on top of 2s polling.
+    if (activeTab !== "customization" && activeTab !== "payments" && activeTab !== "referrers") {
+      void refreshLive().catch(() => { /* next 2s tick recovers */ });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 
-  // Keep the active tab in sync with the URL so deep links (e.g. #/customers,
-  // #/partners, #/admins) open the right panel instead of always landing on
-  // Analytics.
+  // Keep the active tab in sync with the URL on deep links and browser Back/Forward.
   useEffect(() => {
-    const syncTabFromHash = () => setActiveTab(getInitialTab());
-    syncTabFromHash();
-    window.addEventListener("hashchange", syncTabFromHash);
-    return () => window.removeEventListener("hashchange", syncTabFromHash);
+    const syncTabFromUrl = () => setActiveTab(getInitialTab());
+    syncTabFromUrl();
+    window.addEventListener("hashchange", syncTabFromUrl);
+    window.addEventListener("popstate", syncTabFromUrl);
+    return () => {
+      window.removeEventListener("hashchange", syncTabFromUrl);
+      window.removeEventListener("popstate", syncTabFromUrl);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1094,9 +1067,9 @@ export default function AdminDashboard({
     setCustEmail("");
     setCustPhone("");
     setCustPin("");
-    const d = new Date();
-    d.setMonth(d.getMonth() + 3);
-    setCustValidUntil(d.toISOString().split("T")[0]);
+    setCustValidUntil(
+      new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
+    );
     setCustValidTime("");
     setCustReferee("");
     setCustPaymentMethod("cash");
@@ -2115,16 +2088,23 @@ export default function AdminDashboard({
     }
   }, [custPhone, isEditingCustomer, custPayerPhoneEdited]);
 
-  // Poll pending admin PawaPay deposit every 3 seconds until COMPLETED or FAILED
+  // Poll pending admin PawaPay deposit every 2 seconds until COMPLETED or FAILED
   useEffect(() => {
     if (!cardModalOpen || !adminPendingDeposit || adminPendingDeposit.status !== "processing") {
       return;
     }
     const id = adminPendingDeposit.deposit_id;
     const timer = window.setInterval(() => {
-      void pollAdminDepositStatus(id, false);
-    }, 3000);
-    return () => window.clearInterval(timer);
+      if (!document.hidden) void pollAdminDepositStatus(id, false);
+    }, 2000);
+    const onVisible = () => {
+      if (!document.hidden) void pollAdminDepositStatus(id, false);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [cardModalOpen, adminPendingDeposit?.deposit_id, adminPendingDeposit?.status]);
   // List-level feedback (modals close on success, so confirmation lives here)
   const [shopListMsg, setShopListMsg] = useState("");
@@ -2285,28 +2265,54 @@ export default function AdminDashboard({
     </>
   );
 
+  const roleLabel =
+    currentAdminRole === "super_admin"
+      ? "Super Administrator"
+      : currentAdminRole === "manager"
+        ? "Manager"
+        : "Administrator";
+
+  const activeTabLabel =
+    [...mainTabs, ...settingsTabs].find((t) => t.id === activeTab)?.label || "Dashboard";
+
+  if (initialLoading) {
+    return (
+      <CircularLoader
+        fullScreen
+        size="lg"
+        label="Loading dashboard…"
+        sublabel="Syncing shops, cards, sales, and live metrics"
+      />
+    );
+  }
+
   return (
     <div
-      className="min-h-screen bg-slate-50/60 dark:bg-slate-950 text-slate-800 dark:text-slate-100 lg:flex"
+      className="min-h-screen bg-slate-50/60 dark:bg-slate-950 text-slate-800 dark:text-slate-100 lg:flex pb-20 lg:pb-0"
       id="admin-dashboard-root"
     >
       {/* MOBILE TOP BAR */}
-      <div className="lg:hidden sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-3 px-4 py-3">
+      <div className="lg:hidden sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-2.5 px-3.5 py-2.5">
         <button
           onClick={() => setMobileNavOpen(true)}
-          className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl text-slate-700 dark:text-slate-200 cursor-pointer"
+          className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 rounded-xl text-slate-700 dark:text-slate-200 cursor-pointer transition-all"
           title="Open menu"
           aria-label="Open navigation menu"
         >
           <Menu className="w-5 h-5" />
         </button>
         {customization?.logo_url ? (
-          <img src={customization.logo_url} alt="Company Logo" className="h-8 w-auto object-contain" />
+          <img src={customization.logo_url} alt="Company Logo" className="h-8 w-auto object-contain shrink-0" />
         ) : (
-          <BrandMonogram brand={cardBrand} className="w-8 h-8 rounded-lg text-xs" />
+          <BrandMonogram brand={cardBrand} className="w-8 h-8 rounded-lg text-xs shrink-0" />
         )}
         <div className="flex-1 min-w-0">
-          <h1 className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">{customization?.title || "Mi Advantage"}</h1>
+          <h1 className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate leading-tight">
+            {customization?.title || "Mi Advantage"}
+          </h1>
+          <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 truncate">
+            {activeTabLabel}
+          </p>
         </div>
         <LiveBadge live={adminLive} compact />
         <ThemeToggle variant="sidebar" />
@@ -2315,17 +2321,17 @@ export default function AdminDashboard({
       {/* MOBILE DRAWER */}
       {mobileNavOpen && (
         <div className="lg:hidden fixed inset-0 z-50">
-          <div className="absolute inset-0 bg-slate-900/50" onClick={() => setMobileNavOpen(false)} />
-          <div className="absolute left-0 top-0 bottom-0 w-72 max-w-[85vw] bg-white dark:bg-slate-900 shadow-2xl flex flex-col">
+          <div className="absolute inset-0 bg-slate-900/55 backdrop-blur-[2px] mi-fade-in" onClick={() => setMobileNavOpen(false)} />
+          <div className="absolute left-0 top-0 bottom-0 w-72 max-w-[85vw] bg-white dark:bg-slate-900 shadow-2xl flex flex-col mi-drawer-left">
             <div className="flex items-center gap-3 p-4 border-b border-slate-100 dark:border-slate-800">
-              <BrandMonogram brand={cardBrand} className="w-10 h-10 rounded-xl text-sm" />
+              <BrandMonogram brand={cardBrand} className="w-10 h-10 rounded-xl text-sm shrink-0" />
               <div className="flex-1 min-w-0">
                 <h1 className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">{customization?.title || "Mi Advantage"}</h1>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">{currentAdminRole === 'super_admin' ? 'Super Administrator' : 'Administrator'}</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">{roleLabel}</p>
               </div>
               <button
                 onClick={() => setMobileNavOpen(false)}
-                className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl text-slate-600 dark:text-slate-300 cursor-pointer"
+                className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 rounded-xl text-slate-600 dark:text-slate-300 cursor-pointer transition-all"
                 title="Close menu"
                 aria-label="Close navigation menu"
               >
@@ -2335,10 +2341,10 @@ export default function AdminDashboard({
             <nav className="flex-1 overflow-y-auto p-3 space-y-1.5">
               {renderNavItems(false)}
             </nav>
-            <div className="p-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="p-3 border-t border-slate-100 dark:border-slate-800 pb-safe">
               <button
                 onClick={onLogout}
-                className="w-full px-3 py-2.5 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 rounded-xl text-xs font-semibold border border-red-200 dark:border-red-900 cursor-pointer flex items-center justify-center gap-2"
+                className="w-full px-3 py-2.5 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 active:scale-[0.98] text-red-600 dark:text-red-400 rounded-xl text-xs font-semibold border border-red-200 dark:border-red-900 cursor-pointer flex items-center justify-center gap-2 transition-all"
               >
                 <LogOut className="w-4 h-4" />
                 <span>Logout</span>
@@ -2360,7 +2366,7 @@ export default function AdminDashboard({
           {!sidebarCollapsed && (
             <div className="flex-1 min-w-0">
               <h1 className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">{customization?.title || "Mi Advantage"}</h1>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">{currentAdminRole === 'super_admin' ? 'Super Administrator' : 'Administrator'}</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">{roleLabel}</p>
             </div>
           )}
           <button
@@ -2715,7 +2721,129 @@ export default function AdminDashboard({
                 </p>
               )}
 
-               <div className="overflow-x-auto">
+               {/* MOBILE PARTNER SHOP CARDS */}
+               <div className="md:hidden space-y-3">
+                 {shops.filter((s) => s.status !== "pending").length === 0 ? (
+                   <div className="p-8 text-center text-xs text-slate-400 font-semibold rounded-xl border border-slate-200 dark:border-slate-800">
+                     No shops registered yet.
+                   </div>
+                 ) : (
+                   shops
+                     .filter((s) => s.status !== "pending")
+                     .map((shop) => (
+                       <div
+                         key={shop.id}
+                         className="mi-touch-card rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-3.5 space-y-3"
+                       >
+                         <div className="flex items-start justify-between gap-2">
+                           <div className="min-w-0">
+                             <p className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
+                               {shop.shop_name}
+                             </p>
+                             <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                               {shop.email}
+                             </p>
+                           </div>
+                           <div className="flex items-center gap-1.5 shrink-0">
+                             <span className="bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 rounded-full text-[10px] font-bold">
+                               {shop.discount_percent}%
+                             </span>
+                             <span
+                               className={`px-2 py-0.5 rounded-full text-[10px] font-bold capitalize ${
+                                 shop.status === "approved"
+                                   ? "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300"
+                                   : shop.status === "pending"
+                                     ? "bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300"
+                                     : "bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400"
+                               }`}
+                             >
+                               {shop.status || "approved"}
+                             </span>
+                           </div>
+                         </div>
+
+                         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-800">
+                           {shop.qr_code ? (
+                             <button
+                               type="button"
+                               onClick={() => setQrModalShop(shop)}
+                               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 rounded-xl text-[11px] font-bold font-mono cursor-pointer active:scale-95"
+                             >
+                               <QrCode className="w-3.5 h-3.5" />
+                               <span>{shop.qr_code}</span>
+                             </button>
+                           ) : (
+                             <span className="text-[11px] text-slate-400 font-semibold">
+                               No QR code yet
+                             </span>
+                           )}
+                           {shop.contract && (
+                             <a
+                               href={shop.contract}
+                               target="_blank"
+                               rel="noreferrer"
+                               className="px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                             >
+                               Contract
+                             </a>
+                           )}
+                           {shop.rdb_certificate && (
+                             <a
+                               href={shop.rdb_certificate}
+                               target="_blank"
+                               rel="noreferrer"
+                               className="px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                             >
+                               RDB
+                             </a>
+                           )}
+                         </div>
+
+                         <div className="grid grid-cols-2 gap-2">
+                           {shop.status === "pending" && (
+                             <>
+                               <button
+                                 type="button"
+                                 onClick={() => handleApproveShop(shop.id)}
+                                 className="py-2 px-3 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-300 inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98]"
+                               >
+                                 <CheckCircle2 className="w-3.5 h-3.5" />
+                                 <span>Approve</span>
+                               </button>
+                               <button
+                                 type="button"
+                                 onClick={() => handleRejectShop(shop.id)}
+                                 className="py-2 px-3 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 border border-red-200 dark:border-red-900 rounded-xl text-xs font-bold text-red-600 dark:text-red-400 inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98]"
+                               >
+                                 <XCircle className="w-3.5 h-3.5" />
+                                 <span>Reject</span>
+                               </button>
+                             </>
+                           )}
+                           <button
+                             type="button"
+                             onClick={() => handleEditShopClick(shop)}
+                             className="py-2 px-3 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98]"
+                           >
+                             <Edit className="w-3.5 h-3.5" />
+                             <span>Edit</span>
+                           </button>
+                           <button
+                             type="button"
+                             onClick={() => handleDeleteShopClick(shop.id)}
+                             className="py-2 px-3 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 border border-red-200 dark:border-red-900 rounded-xl text-xs font-bold text-red-600 dark:text-red-400 inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98]"
+                           >
+                             <Trash2 className="w-3.5 h-3.5" />
+                             <span>Delete</span>
+                           </button>
+                         </div>
+                       </div>
+                     ))
+                 )}
+               </div>
+
+               {/* DESKTOP PARTNER SHOPS TABLE */}
+               <div className="hidden md:block overflow-x-auto">
                  <table className="w-full text-xs border-collapse">
                    <thead>
                      <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 uppercase tracking-wider text-[10px]">
@@ -2960,8 +3088,9 @@ export default function AdminDashboard({
           >
             {/* Member card create/edit modal — Register New Card creates, row Edit updates */}
             {cardModalOpen && (
-            <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-50">
-              <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto shadow-2xl p-5 sm:p-6 relative">
+            <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 z-50 mi-fade-in">
+              <div className="bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto shadow-2xl p-5 sm:p-6 pb-safe relative mi-sheet-up">
+                <div className="sm:hidden w-10 h-1 bg-slate-200 dark:bg-slate-700 rounded-full mx-auto mb-3" />
                 <button
                   type="button"
                   onClick={handleCloseCardModal}
@@ -2984,9 +3113,13 @@ export default function AdminDashboard({
 
               {!isEditingCustomer && adminPendingDeposit?.status === "processing" ? (
                 <div className="mt-4 space-y-4" id="admin-pawapay-waiting">
-                  <div className="rounded-2xl border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/40 p-4 text-center space-y-2.5">
-                    <div className="w-11 h-11 rounded-full bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 flex items-center justify-center mx-auto">
-                      <Loader2 className="w-6 h-6 animate-spin" />
+                  <div className="rounded-2xl border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/40 p-5 text-center space-y-3">
+                    <div className="flex justify-center">
+                      <CircularLoader
+                        size="xl"
+                        tone="amber"
+                        center={<Smartphone className="w-6 h-6 text-amber-600 dark:text-amber-400" />}
+                      />
                     </div>
                     <div className="flex items-center justify-center gap-2 flex-wrap">
                       <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
@@ -3034,7 +3167,7 @@ export default function AdminDashboard({
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-slate-500 dark:text-slate-400">Auto-checking</span>
                       <span className="text-[11px] text-slate-600 dark:text-slate-300">
-                        Every 3 seconds…
+                        Every 2 seconds…
                       </span>
                     </div>
                   </div>
@@ -3070,7 +3203,11 @@ export default function AdminDashboard({
                       onClick={() => void pollAdminDepositStatus(adminPendingDeposit.deposit_id, true)}
                       className="flex-1 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${custCheckingStatus ? "animate-spin" : ""}`} />
+                      {custCheckingStatus ? (
+                        <CircularLoader inline size="xs" tone="white" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
                       {custCheckingStatus ? "Checking…" : "Check Payment Status"}
                     </button>
                     <button
@@ -3405,7 +3542,7 @@ export default function AdminDashboard({
                     }
                     className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-sm cursor-pointer inline-flex items-center justify-center gap-1.5"
                   >
-                    {custSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+                    {custSubmitting && <CircularLoader inline size="xs" tone="white" />}
                     <span>
                       {isEditingCustomer
                         ? custSubmitting
@@ -3550,7 +3687,120 @@ export default function AdminDashboard({
                   </div>
                 )}
 
-                <div className="overflow-x-auto max-h-[500px] overflow-y-auto">
+                {/* MOBILE CUSTOMER CARDS */}
+                <div className="md:hidden space-y-3">
+                  {getFilteredCustomers().length === 0 ? (
+                    <div className="p-8 text-center text-xs text-slate-400 font-semibold rounded-xl border border-slate-200 dark:border-slate-800">
+                      No matching members found.
+                    </div>
+                  ) : (
+                    getFilteredCustomers().map((c) => (
+                      <div
+                        key={c.id}
+                        className="mi-touch-card rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-3.5 space-y-3"
+                      >
+                        <div className="flex items-start gap-2.5">
+                          {currentAdminRole === "super_admin" && (
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${c.name}`}
+                              checked={selectedCustomers.has(c.id)}
+                              onChange={() => handleSelectCustomer(c.id)}
+                              className="mt-1 w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-emerald-600 focus:ring-emerald-500 shrink-0"
+                            />
+                          )}
+                          <div className="bg-white dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-800 rounded-lg shrink-0">
+                            <img
+                              src={`https://api.qrserver.com/v1/create-qr-code/?size=48x48&data=${encodeURIComponent(buildCardUrl(c.qr_code))}&margin=1`}
+                              alt={`QR ${c.qr_code}`}
+                              className="w-10 h-10"
+                              referrerPolicy="no-referrer"
+                            />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
+                                {c.name}
+                              </p>
+                              <div className="shrink-0">{getCardStatusBadge(c)}</div>
+                            </div>
+                            <p className="text-[11px] font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                              {c.qr_code}
+                            </p>
+                            {c.phone && (
+                              <a
+                                href={`tel:${c.phone.replace(/\s+/g, "")}`}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 mt-1"
+                              >
+                                <Phone className="w-3 h-3 shrink-0" />
+                                <span>{c.phone}</span>
+                              </a>
+                            )}
+                            {c.email && (
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                {c.email}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-800 text-[11px]">
+                          <span className="text-slate-500 dark:text-slate-400 font-semibold">
+                            Valid until:{" "}
+                            <strong className="text-slate-700 dark:text-slate-200">
+                              {c.valid_until ? c.valid_until.replace("T", " ") : "N/A"}
+                            </strong>
+                          </span>
+                          {c.referee_number && (
+                            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider">
+                              <Users className="w-3 h-3" /> {c.referee_number}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleEditCustomerClick(c)}
+                            className="py-2 px-3 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98]"
+                          >
+                            <Edit className="w-3.5 h-3.5" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCardCustomer(c)}
+                            className="py-2 px-3 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-300 inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98]"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Download Card</span>
+                          </button>
+                          {c.referee_number && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveRefereeClick(c)}
+                              className="py-2 px-3 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-900 rounded-xl text-xs font-bold text-amber-700 dark:text-amber-300 inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98]"
+                            >
+                              <UserMinus className="w-3.5 h-3.5" />
+                              <span>Remove Referee</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCustomerClick(c.id)}
+                            className={`${c.referee_number ? "" : "col-span-2"} py-2 px-3 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 border border-red-200 dark:border-red-900 rounded-xl text-xs font-bold text-red-600 dark:text-red-400 inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98]`}
+                          >
+                            <Trash className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {/* DESKTOP CUSTOMER TABLE */}
+                <div className="hidden md:block overflow-x-auto max-h-[500px] overflow-y-auto">
                   <table className="w-full text-xs border-collapse">
                     <thead>
                       <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 uppercase tracking-wider text-[10px]">
@@ -3768,8 +4018,68 @@ export default function AdminDashboard({
               </div>
             </div>
 
-            {/* LEDGER DATA TABLE */}
-            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+            {/* LEDGER MOBILE CARDS */}
+            <div className="md:hidden space-y-3">
+              {filteredSalesData.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-400 font-semibold rounded-xl border border-slate-200 dark:border-slate-800">
+                  No sales records found matching the active sorting / filters.
+                </div>
+              ) : (
+                filteredSalesData.map((sale) => (
+                  <div
+                    key={sale.id}
+                    className="mi-touch-card rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
+                          {sale.customer_name}
+                        </p>
+                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                          {sale.shop_name}
+                        </p>
+                      </div>
+                      <span className="shrink-0 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 rounded-full text-[10px] font-bold">
+                        {sale.discount_percent}% OFF
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-800 text-[11px]">
+                      <div>
+                        <span className="block text-[9px] uppercase tracking-wider text-slate-400 font-semibold">
+                          Before
+                        </span>
+                        <span className="font-bold text-slate-700 dark:text-slate-200">
+                          {sale.amount_before_discount.toLocaleString()}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block text-[9px] uppercase tracking-wider text-slate-400 font-semibold">
+                          Saved
+                        </span>
+                        <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                          -{sale.discount_applied.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <span className="block text-[9px] uppercase tracking-wider text-slate-400 font-semibold">
+                          Net Paid
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {sale.final_amount.toLocaleString()} RWF
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-slate-400 font-semibold">
+                      <span>Date</span>
+                      <span>{new Date(sale.created_at).toLocaleDateString()}</span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* LEDGER DATA TABLE (DESKTOP) */}
+            <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
                   <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 uppercase tracking-wider text-[10px]">
@@ -4969,6 +5279,91 @@ export default function AdminDashboard({
         </div>
         </div>
       </div>
+
+      {/* STICKY MOBILE BOTTOM NAVIGATION */}
+      <nav
+        id="admin-mobile-bottom-nav"
+        aria-label="Admin mobile navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_16px_rgba(15,23,42,0.06)] pb-safe"
+      >
+        <div className="grid grid-cols-5 items-center h-16 px-1">
+          {[
+            { id: "analytics" as const, label: "Analytics", icon: BarChart3, badge: 0 },
+            {
+              id: "shops" as const,
+              label: "Shops",
+              icon: Store,
+              badge: shops.filter((s) => s.status === "pending").length,
+            },
+            { id: "qrs" as const, label: "QR Cards", icon: QrCode, badge: 0 },
+            { id: "referrers" as const, label: "Referrals", icon: Users, badge: 0 },
+          ].map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setMobileNavOpen(false);
+                  handleTabClick(item.id);
+                }}
+                aria-current={isActive ? "page" : undefined}
+                className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl transition-all active:scale-95 cursor-pointer ${
+                  isActive
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+                }`}
+              >
+                <span
+                  className={`relative inline-flex items-center justify-center w-9 h-7 rounded-full transition-colors ${
+                    isActive ? "bg-emerald-50 dark:bg-emerald-950/70" : ""
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  {item.badge > 0 && (
+                    <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-amber-500 text-white text-[9px] font-bold flex items-center justify-center leading-none">
+                      {item.badge}
+                    </span>
+                  )}
+                </span>
+                <span className={`text-[10px] leading-tight truncate max-w-full ${isActive ? "font-bold" : "font-semibold"}`}>
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(true)}
+            aria-label="Open more navigation tabs"
+            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl transition-all active:scale-95 cursor-pointer ${
+              !["analytics", "shops", "qrs", "referrers"].includes(activeTab)
+                ? "text-emerald-600 dark:text-emerald-400"
+                : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+            }`}
+          >
+            <span
+              className={`inline-flex items-center justify-center w-9 h-7 rounded-full transition-colors ${
+                !["analytics", "shops", "qrs", "referrers"].includes(activeTab)
+                  ? "bg-emerald-50 dark:bg-emerald-950/70"
+                  : ""
+              }`}
+            >
+              <Menu className="w-4 h-4" />
+            </span>
+            <span
+              className={`text-[10px] leading-tight ${
+                !["analytics", "shops", "qrs", "referrers"].includes(activeTab)
+                  ? "font-bold"
+                  : "font-semibold"
+              }`}
+            >
+              More
+            </span>
+          </button>
+        </div>
+      </nav>
     </div>
   );
 }

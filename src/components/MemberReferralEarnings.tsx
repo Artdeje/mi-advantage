@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
-import { Wallet, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Wallet } from "lucide-react";
+import { useLiveRefresh } from "../lib/useLiveRefresh";
+import LiveBadge from "./LiveBadge";
+import CircularLoader from "./CircularLoader";
 
 export interface MemberEarningsData {
+  referral_token?: string;
   member?: { name: string; qr_code: string };
   settings: { credit_value_rwf: number; credits_per_referral: number };
   balance_credits: number;
@@ -52,48 +56,85 @@ export default function MemberReferralEarnings({
   initialData?: MemberEarningsData | null;
 }) {
   const [d, setD] = useState<MemberEarningsData | null>(initialData || null);
-  const [loading, setLoading] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(!initialData);
+  const tokenRef = useRef<string>(initialData?.referral_token || "");
+  const lastJsonRef = useRef<string>("");
 
-  const load = useCallback(async () => {
-    if (!code || !pin) return;
-    setLoading(true);
-    try {
-      const res = await fetch(`${import.meta.env.VITE_API_URL || ""}/api/db/auth/referrals`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ qr_code: code, pin }),
-      });
-      if (res.ok) setD(await res.json());
-    } catch {
-      /* offline: keep last value */
-    } finally {
-      setLoading(false);
+  const fetchEarnings = useCallback(async () => {
+    if (!code || (!pin && !tokenRef.current)) return;
+    const payload = tokenRef.current
+      ? { qr_code: code, referral_token: tokenRef.current, pin }
+      : { qr_code: code, pin };
+    const res = await fetch(`${import.meta.env.VITE_API_URL || ""}/api/db/auth/referrals`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (res.status === 401 && tokenRef.current && pin) {
+      // Token expired after 10 min; clear it so next call re-authenticates once with PIN
+      tokenRef.current = "";
+      return;
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const next: MemberEarningsData = await res.json();
+    if (next.referral_token) tokenRef.current = next.referral_token;
+    const { referral_token: _ignored, ...comparable } = next;
+    const fp = JSON.stringify(comparable);
+    if (fp !== lastJsonRef.current) {
+      lastJsonRef.current = fp;
+      setD(next);
     }
   }, [code, pin]);
 
   useEffect(() => {
-    if (initialData) setD(initialData);
+    if (initialData) {
+      if (initialData.referral_token) tokenRef.current = initialData.referral_token;
+      setD(initialData);
+      setInitialLoading(false);
+    }
   }, [initialData]);
 
   useEffect(() => {
-    void load();
-    const t = setInterval(load, 15000);
-    return () => clearInterval(t);
-  }, [load]);
+    let alive = true;
+    if (!code || !pin) {
+      setInitialLoading(false);
+      return;
+    }
+    fetchEarnings()
+      .catch(() => undefined)
+      .finally(() => {
+        if (alive) setInitialLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [code, pin, fetchEarnings]);
 
+  const live = useLiveRefresh(fetchEarnings, {
+    intervalMs: 2000,
+    enabled: Boolean(code && (pin || tokenRef.current)),
+  });
+
+  if (initialLoading && !d) {
+    return (
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-8 shadow-sm">
+        <CircularLoader size="md" label="Loading referral earnings…" />
+      </div>
+    );
+  }
   if (!d) return null;
   const v = d.settings.credit_value_rwf;
   const payouts = d.payouts || [];
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-6 md:p-8 shadow-sm">
-      <div className="flex items-start justify-between gap-3 mb-1">
-        <div className="flex items-center gap-3">
+    <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-5 sm:p-6 md:p-8 shadow-sm">
+      <div className="flex flex-wrap items-start justify-between gap-3 mb-1">
+        <div className="flex items-center gap-3 min-w-0">
           <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 border border-amber-100 dark:border-amber-900 shrink-0">
             <Wallet className="w-5 h-5" />
           </div>
-          <div>
-            <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">
+          <div className="min-w-0">
+            <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 break-words">
               {d.member ? `${d.member.name} — Referral Earnings` : "Your referral earnings"}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -102,15 +143,7 @@ export default function MemberReferralEarnings({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => void load()}
-          disabled={loading}
-          title="Refresh balance"
-          className="p-2 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
-        >
-          <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-        </button>
+        <LiveBadge live={live} />
       </div>
 
       <div className="grid grid-cols-3 gap-3 mt-4 text-center">

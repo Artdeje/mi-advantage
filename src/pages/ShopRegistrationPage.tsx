@@ -19,6 +19,7 @@ import {
   CheckCircle2 as CheckIcon,
 } from "../components/AdminIcons";
 import ThemeToggle from "../components/ThemeToggle";
+import CircularLoader from "../components/CircularLoader";
 
 /**
  * Public "Register Your Shop" page (#/register-shop).
@@ -225,9 +226,8 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
               </div>
             </div>
 
-            <button type="submit" disabled={loading} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold uppercase tracking-wider cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60">
-              <StoreIcon className="w-4 h-4" />
-              <span>{loading ? "Submitting..." : "Submit Application"}</span>
+            <button type="submit" disabled={loading} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white rounded-xl text-xs font-semibold uppercase tracking-wider cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60 transition-all">
+              {loading ? <CircularLoader inline size="xs" tone="white" label="Submitting…" /> : <><StoreIcon className="w-4 h-4" /><span>Submit Application</span></>}
             </button>
           </form>
         )}
@@ -238,8 +238,8 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
               <label className={labelCls}>Verification Code</label>
               <input type="text" required value={verifyCode} onChange={(e) => setVerifyCode(e.target.value)} placeholder="e.g. MA-123456" className={`${inputCls} font-mono tracking-wider`} />
             </div>
-            <button type="submit" disabled={loading} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold uppercase tracking-wider cursor-pointer disabled:opacity-60">
-              {loading ? "Verifying..." : "Verify Email"}
+            <button type="submit" disabled={loading} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white rounded-xl text-xs font-semibold uppercase tracking-wider cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60 transition-all">
+              {loading ? <CircularLoader inline size="xs" tone="white" label="Verifying…" /> : "Verify Email"}
             </button>
             {verifyError && <div className="bg-red-50 dark:bg-red-950/50 border border-red-100 dark:border-red-900 text-red-600 dark:text-red-400 p-3 rounded-xl text-xs text-center">{verifyError}</div>}
           </form>

@@ -13,7 +13,14 @@
 // ============================================================
 import type { Express, Request, Response } from "express";
 import { getPool, poolQuery, uid, dbErrorMessage, isDbConnectionError } from "./db";
-import { createLockoutTracker, createRateLimiter, clientIpOf, timingSafeEqualStr } from "./security";
+import {
+  createLockoutTracker,
+  createRateLimiter,
+  clientIpOf,
+  timingSafeEqualStr,
+  signPinToken,
+  verifyPinToken,
+} from "./security";
 import {
   loadPawapayConfig,
   savePawapaySettings,
@@ -32,7 +39,19 @@ import {
 import { handleDepositCallback, invalidateDepositProviderCache } from "./deposits";
 
 const referralPinIpLimit = createRateLimiter({ windowMs: 60_000, max: 15 });
+const referralPollIpLimit = createRateLimiter({ windowMs: 60_000, max: 120 });
 const referralPinLockout = createLockoutTracker({ maxFailures: 5, lockoutMs: 15 * 60_000 });
+const PAYOUT_RECONCILE_THROTTLE_MS = 15_000;
+const READ_SETTLE_THROTTLE_MS = 5_000;
+let lastSummaryReconcileAt = 0;
+let lastReadSettleAt = 0;
+
+async function safeSettleThrottled() {
+  const now = Date.now();
+  if (now - lastReadSettleAt < READ_SETTLE_THROTTLE_MS) return;
+  lastReadSettleAt = now;
+  await safeSettle();
+}
 
 type Row = Record<string, any>;
 
@@ -640,34 +659,72 @@ function pawapayFail(res: Response, err: any) {
 export function registerReferralRoutes(app: Express) {
   startPayoutReconciler();
 
-  // ---- Member (public: card code + activation PIN, rate-limited + lockout) ----
+  // ---- Member (public: card code + activation PIN or short-lived referral_token) ----
   app.post("/api/db/auth/referrals", async (req, res) => {
-    const ipCheck = referralPinIpLimit.check(clientIpOf(req));
-    if (!ipCheck.allowed) {
-      res.status(429).json({ error: `Too many attempts. Try again in ${ipCheck.retryAfterSec}s.` });
-      return;
-    }
     try {
       const code = String(req.body?.qr_code || "").trim().toUpperCase();
       const pin = String(req.body?.pin || "").trim();
-      if (!code || !pin) { res.status(400).json({ error: "Card ID and PIN are required." }); return; }
-      const lock = referralPinLockout.isLocked(code);
-      if (lock.locked) {
-        res.status(429).json({ error: `Too many incorrect PIN attempts for this card. Try again in ${Math.ceil(lock.retryAfterSec / 60)} min.` });
+      const refToken = String(req.body?.referral_token || "").trim();
+      if (!code || (!pin && !refToken)) {
+        res.status(400).json({ error: "Card ID and PIN are required." });
         return;
       }
-      const [rows]: any = await poolQuery(
-        "SELECT id, name, qr_code, activation_pin FROM customers WHERE UPPER(qr_code) = ? LIMIT 1", [code]);
-      const me = rows[0];
-      if (!me || !me.activation_pin || !timingSafeEqualStr(String(me.activation_pin), pin)) {
-        referralPinLockout.recordFailure(code);
-        res.status(403).json({ error: "Card ID or PIN is incorrect." }); return;
+
+      const ip = clientIpOf(req);
+      let me: Row | undefined;
+
+      if (refToken) {
+        const pollRl = referralPollIpLimit.check(ip);
+        if (!pollRl.allowed) {
+          res.status(429).json({ error: `Too many refresh requests. Try again in ${pollRl.retryAfterSec}s.` });
+          return;
+        }
+        const [rows]: any = await poolQuery(
+          "SELECT id, name, qr_code, activation_pin FROM customers WHERE UPPER(qr_code) = ? LIMIT 1",
+          [code],
+        );
+        const candidate = rows?.[0];
+        if (candidate && verifyPinToken(refToken, String(candidate.id), `REF:${code}`)) {
+          me = candidate;
+        } else if (!pin) {
+          res.status(401).json({ error: "Session expired. Re-enter your card PIN to continue." });
+          return;
+        }
       }
-      referralPinLockout.clear(code);
-      await safeSettle();
+
+      if (!me) {
+        const ipCheck = referralPinIpLimit.check(ip);
+        if (!ipCheck.allowed) {
+          res.status(429).json({ error: `Too many attempts. Try again in ${ipCheck.retryAfterSec}s.` });
+          return;
+        }
+        const lock = referralPinLockout.isLocked(code);
+        if (lock.locked) {
+          res.status(429).json({
+            error: `Too many incorrect PIN attempts for this card. Try again in ${Math.ceil(lock.retryAfterSec / 60)} min.`,
+          });
+          return;
+        }
+        const [rows]: any = await poolQuery(
+          "SELECT id, name, qr_code, activation_pin FROM customers WHERE UPPER(qr_code) = ? LIMIT 1",
+          [code],
+        );
+        const candidate = rows?.[0];
+        if (!candidate || !candidate.activation_pin || !timingSafeEqualStr(String(candidate.activation_pin), pin)) {
+          referralPinLockout.recordFailure(code);
+          res.status(403).json({ error: "Card ID or PIN is incorrect." });
+          return;
+        }
+        referralPinLockout.clear(code);
+        me = candidate;
+      }
+
+      await safeSettleThrottled();
       const { settings, ledgers } = await buildLedgers({ code });
       const l = ledgers.find((x) => x.code === code);
+      const nextToken = signPinToken(String(me.id), `REF:${code}`);
       res.json({
+        referral_token: nextToken,
         member: { name: me.name, qr_code: me.qr_code },
         settings,
         balance_credits: l?.balance_credits || 0,
@@ -702,8 +759,17 @@ export function registerReferralRoutes(app: Express) {
   app.get("/api/db/referrals/summary", async (req, res) => {
     if (!requireStaff(req, res)) return;
     try {
-      await safeSettle();
-      await reconcilePendingPayouts(10).catch(() => undefined);
+      const forceReconcile = req.query.reconcile === "1" || req.query.reconcile === "true";
+      if (forceReconcile) {
+        await safeSettle();
+      } else {
+        await safeSettleThrottled();
+      }
+      const now = Date.now();
+      if (forceReconcile || now - lastSummaryReconcileAt >= PAYOUT_RECONCILE_THROTTLE_MS) {
+        lastSummaryReconcileAt = now;
+        await reconcilePendingPayouts(10).catch(() => undefined);
+      }
       const {
         settings,
         filter,

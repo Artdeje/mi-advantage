@@ -18,6 +18,9 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { getSupabase } from "../lib/supabaseClient";
+import { useLiveRefresh } from "../lib/useLiveRefresh";
+import LiveBadge from "./LiveBadge";
+import CircularLoader from "./CircularLoader";
 
 interface PaymentSettings {
   configured: boolean;
@@ -171,20 +174,32 @@ export default function PaymentApiSettings() {
 
   const apiBase = import.meta.env.VITE_API_URL || "";
 
-  const loadDeposits = useCallback(async () => {
-    setLoadingDeposits(true);
+  const loadDeposits = useCallback(async (opts?: { silent?: boolean; reconcile?: boolean }) => {
+    const silent = Boolean(opts?.silent);
+    const reconcile = Boolean(opts?.reconcile);
+    if (!silent) setLoadingDeposits(true);
     try {
-      const res = await fetch(`${apiBase}/api/db/settings/payment/deposits?limit=30`, {
+      const url = `${apiBase}/api/db/settings/payment/deposits?limit=30${reconcile ? "&reconcile=1" : ""}`;
+      const res = await fetch(url, {
         headers: authHeaders(),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && Array.isArray(data.deposits)) {
-        setDeposits(data.deposits);
+        setDeposits((prev) => {
+          const keyOf = (rows: DepositRecord[]) =>
+            rows.map((r) => `${r.id}:${r.status}:${r.provider_status}:${r.qr_code}:${r.provider_txn_id}`).join("|");
+          return keyOf(prev) === keyOf(data.deposits) ? prev : data.deposits;
+        });
       }
     } catch { /* non-fatal */ } finally {
-      setLoadingDeposits(false);
+      if (!silent) setLoadingDeposits(false);
     }
   }, [apiBase]);
+
+  const depositsLive = useLiveRefresh(
+    () => loadDeposits({ silent: true }),
+    { intervalMs: 2000, enabled: !loading },
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -408,8 +423,12 @@ export default function PaymentApiSettings() {
 
   if (loading && !settings) {
     return (
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-8 text-center text-sm text-slate-500">
-        Loading Payment API settings…
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-10">
+        <CircularLoader
+          size="lg"
+          label="Loading Payment API settings…"
+          sublabel="Checking saved PawaPay configuration"
+        />
       </div>
     );
   }
@@ -1036,14 +1055,23 @@ export default function PaymentApiSettings() {
               Includes admin-issued cards (Cash &amp; PawaPay) and <code className="text-[10px]">/join</code> self-registration deposits. Failed PawaPay prompts never save a card.
             </p>
           </div>
-          <button
-            type="button"
-            disabled={loadingDeposits}
-            onClick={() => void loadDeposits()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingDeposits ? "animate-spin" : ""}`} /> Refresh Log
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <LiveBadge live={depositsLive} />
+            <button
+              type="button"
+              disabled={loadingDeposits}
+              onClick={() => void loadDeposits({ reconcile: true })}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-95 transition-all cursor-pointer"
+            >
+              {loadingDeposits ? (
+                <CircularLoader inline size="xs" tone="emerald" label="Refreshing…" />
+              ) : (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5" /> Refresh Log
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
         {deposits.length === 0 ? (

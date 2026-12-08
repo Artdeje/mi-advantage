@@ -16,6 +16,7 @@ import {
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
 import ThemeToggle from './ThemeToggle';
 import LiveBadge from './LiveBadge';
+import CircularLoader from './CircularLoader';
 import { useLiveRefresh } from '../lib/useLiveRefresh';
 
 export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: string; email: string }; onLogout?: () => void }) {
@@ -344,98 +345,80 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
   // --- Live polling (2s) -------------------------------------------------
   // Updates data arrays only: account fields, the profile picture, the scanned
   // customer, and the transaction form are never touched by a poll.
-  const liveRef = useRef({ salesFullAt: 0 });
   const refreshLive = async () => {
-    const now = Date.now();
-    if (activeTab === 'account') return;
-
-    if (activeTab === 'dashboard') {
-      const newest = sales[0]?.created_at || '';
-      const full = !newest || now - liveRef.current.salesFullAt > 15000;
-      if (full) liveRef.current.salesFullAt = now;
-      const [salesR, productsR, shopsR] = await Promise.allSettled([
-        full ? db.getSales() : db.getSalesSince(newest),
-        db.getProducts(shopUser.id),
-        db.getShopsLite(),
-      ]);
-
-      if (salesR.status === 'fulfilled') {
-        const incoming = salesR.value.filter((s) => s.shop_id === shopUser.id);
-        setSales((prev) => {
-          if (full) {
-            const sorted = [...incoming].sort(
-              (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
-            );
-            const key = (rows: Sale[]) =>
-              rows.map((r) => `${r.id}:${r.final_amount}:${r.amount_before_discount}`).join('|');
-            return key(prev) === key(sorted) ? prev : sorted;
+    const syncShopMeta = async () => {
+      const lite = await db.getShopsLite();
+      const current = lite.find((s) => s.id === shopUser.id);
+      if (current) {
+        setShopDetails((prev) => {
+          if (
+            prev &&
+            prev.shop_name === current.shop_name &&
+            prev.discount_percent === current.discount_percent &&
+            prev.status === current.status &&
+            prev.business_type === current.business_type &&
+            prev.discount_scope === current.discount_scope &&
+            prev.description === current.description
+          ) {
+            return prev;
           }
-          if (!incoming.length) return prev;
-          const seen = new Set(prev.map((s) => s.id));
-          const fresh = incoming.filter((s) => !seen.has(s.id));
-          if (!fresh.length) return prev;
-          return [...fresh, ...prev].sort(
-            (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
-          );
+          return prev ? { ...prev, ...current } : current;
         });
       }
-      if (productsR.status === 'fulfilled') {
-        const incoming = productsR.value;
-        setProducts((prev) => {
-          const key = (rows: Product[]) =>
-            rows.map((r) => `${r.id}:${r.name}:${r.price}:${r.stock}:${r.status}`).join('|');
-          return key(prev) === key(incoming) ? prev : incoming;
-        });
-      }
-      if (shopsR.status === 'fulfilled') {
-        const current = shopsR.value.find((s) => s.id === shopUser.id);
-        if (current) {
-          setShopDetails((prev) => (prev ? { ...prev, ...current } : current));
-        }
-      }
-      return;
-    }
+    };
 
-    if (activeTab === 'sales') {
-      const newest = sales[0]?.created_at || '';
-      const full = !newest || now - liveRef.current.salesFullAt > 15000;
-      if (full) liveRef.current.salesFullAt = now;
-      const incoming = (full ? await db.getSales() : await db.getSalesSince(newest)).filter(
-        (s) => s.shop_id === shopUser.id,
-      );
+    const mergeSales = (allSales: Sale[]) => {
+      const sorted = allSales
+        .filter((s) => s.shop_id === shopUser.id)
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
       setSales((prev) => {
-        const sorted = [...incoming].sort(
-          (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
-        );
         const key = (rows: Sale[]) =>
-          rows.map((r) => `${r.id}:${r.final_amount}:${r.amount_before_discount}`).join('|');
-        if (full) return key(prev) === key(sorted) ? prev : sorted;
-        if (!sorted.length) return prev;
-        const seen = new Set(prev.map((s) => s.id));
-        const fresh = sorted.filter((s) => !seen.has(s.id));
-        if (!fresh.length) return prev;
-        return [...fresh, ...prev].sort(
-          (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
-        );
+          rows.map((r) => `${r.id}:${r.final_amount}:${r.amount_before_discount}:${r.customer_name}`).join('|');
+        return key(prev) === key(sorted) ? prev : sorted;
       });
-      return;
-    }
+    };
 
-    if (activeTab === 'products') {
-      const incoming = await db.getProducts(shopUser.id);
+    const mergeProducts = (incoming: Product[]) => {
       setProducts((prev) => {
         const key = (rows: Product[]) =>
           rows.map((r) => `${r.id}:${r.name}:${r.price}:${r.stock}:${r.status}`).join('|');
         return key(prev) === key(incoming) ? prev : incoming;
       });
+    };
+
+    if (activeTab === 'account') {
+      await syncShopMeta();
+      return;
+    }
+
+    if (activeTab === 'dashboard') {
+      const [salesR, productsR] = await Promise.allSettled([
+        db.getSales(),
+        db.getProducts(shopUser.id),
+        syncShopMeta(),
+      ]);
+      if (salesR.status === 'fulfilled') mergeSales(salesR.value);
+      if (productsR.status === 'fulfilled') mergeProducts(productsR.value);
+      return;
+    }
+
+    if (activeTab === 'sales') {
+      const [salesR] = await Promise.allSettled([db.getSales(), syncShopMeta()]);
+      if (salesR.status === 'fulfilled') mergeSales(salesR.value);
+      return;
+    }
+
+    if (activeTab === 'products') {
+      const [productsR] = await Promise.allSettled([db.getProducts(shopUser.id), syncShopMeta()]);
+      if (productsR.status === 'fulfilled') mergeProducts(productsR.value);
     }
   };
 
-  // 2-second live refresh for the active tab only. Paused while the scanner,
+  // 2-second live refresh across all tabs. Paused while the scanner,
   // camera, or PIN prompt is open so an in-progress scan is never disturbed.
   const shopLive = useLiveRefresh(refreshLive, {
     intervalMs: 2000,
-    enabled: activeTab !== 'account',
+    enabled: true,
     pause: scanModalOpen || isCameraActive || !!pendingPinCustomer,
   });
 
@@ -1022,53 +1005,72 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
     setTimeout(() => setAccountMsg(''), 5000);
   };
 
+  if (loading && !shopDetails) {
+    return (
+      <CircularLoader
+        fullScreen
+        size="lg"
+        label="Loading partner dashboard…"
+        sublabel="Syncing sales, products, and live discount rate"
+      />
+    );
+  }
+
   return (
-    <div className="max-w-7xl mx-auto px-4 py-6 space-y-8 relative z-10 font-sans" id="shop-dashboard-root">
+    <div className="max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-6 pb-28 lg:pb-10 space-y-6 sm:space-y-8 relative z-10 font-sans" id="shop-dashboard-root">
       
       {/* SHOP METRICS HEADER & PROFILE */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-6 relative overflow-hidden text-slate-800 dark:text-slate-100" id="shop-header">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-4 sm:p-6 relative overflow-hidden text-slate-800 dark:text-slate-100" id="shop-header">
         <div className="absolute top-0 right-0 w-64 h-64 bg-emerald-500/5 rounded-full blur-3xl pointer-events-none" />
 
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div className="flex flex-col sm:flex-row items-center gap-5 text-center sm:text-left">
+        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-6">
+          <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-5 text-center sm:text-left">
             {/* PROFILE PICTURE VIEWER & EDITOR */}
             <div className="relative group cursor-pointer" id="profile-picture-container">
-              <div className="w-20 h-20 rounded-2xl bg-slate-50 dark:bg-slate-900 border-2 border-emerald-500 overflow-hidden flex items-center justify-center shadow-sm relative">
+              <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-slate-50 dark:bg-slate-900 border-2 border-emerald-500 overflow-hidden flex items-center justify-center shadow-sm relative">
                 {profilePic ? (
                   <img src={profilePic} alt="Shop Profile" className="w-full h-full object-cover" />
                 ) : (
-                  <Store className="w-10 h-10 text-emerald-600 dark:text-emerald-400" />
+                  <Store className="w-8 h-8 sm:w-10 sm:h-10 text-emerald-600 dark:text-emerald-400" />
                 )}
                 
-                {/* Upload overlay */}
+                {/* Upload overlay (hover on desktop, tap-friendly badge on mobile) */}
                 <label className="absolute inset-0 bg-black/70 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center text-white cursor-pointer">
                   <Upload className="w-4 h-4 mb-0.5 text-emerald-400" />
                   <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">Upload</span>
                   <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
                 </label>
               </div>
+              <label
+                className="lg:hidden absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-emerald-600 text-white shadow flex items-center justify-center border-2 border-white dark:border-slate-900 cursor-pointer active:scale-95"
+                title="Change shop photo"
+                aria-label="Change shop photo"
+              >
+                <Upload className="w-3 h-3" />
+                <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
+              </label>
             </div>
 
-            <div>
-              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 mb-1.5">
-                <h1 className="text-2xl font-bold text-slate-800 dark:text-slate-100 tracking-tight">
-                  {shopDetails ? shopDetails.shop_name : 'Loading Shop...'}
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 sm:gap-3 mb-1">
+                <h1 className="text-xl sm:text-2xl font-bold text-slate-800 dark:text-slate-100 tracking-tight truncate">
+                  {shopDetails ? shopDetails.shop_name : 'Partner Shop'}
                 </h1>
-                <span className="bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-xs font-semibold px-3 py-1 rounded-full border border-emerald-100 dark:border-emerald-900">
-                  {shopDetails ? `${shopDetails.discount_percent}% Partner Discount` : '...' }
+                <span className="bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-xs font-semibold px-2.5 py-0.5 sm:px-3 sm:py-1 rounded-full border border-emerald-100 dark:border-emerald-900">
+                  {shopDetails ? `${shopDetails.discount_percent}% Partner Discount` : '…' }
                 </span>
               </div>
-            <p className="text-sm text-slate-500 dark:text-slate-400 font-semibold">{shopUser.email} • Verified Partner Shop Account</p>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 font-semibold break-all sm:break-normal">{shopUser.email} • Verified Partner Shop</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 justify-center">
+          <div className="flex items-center gap-2 sm:gap-3 justify-center flex-wrap">
             <LiveBadge live={shopLive} />
             <ThemeToggle />
             {onLogout && (
               <button
                 onClick={onLogout}
-                className="px-4 py-2 border border-red-200 dark:border-red-900 bg-white dark:bg-slate-900 hover:bg-red-50 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-sm cursor-pointer flex items-center gap-1.5"
+                className="px-3 sm:px-4 py-2 border border-red-200 dark:border-red-900 bg-white dark:bg-slate-900 hover:bg-red-50 dark:hover:bg-red-900/40 active:scale-95 text-red-600 dark:text-red-400 rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-sm cursor-pointer flex items-center gap-1.5"
               >
                 <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
                 <span>Logout</span>
@@ -1077,27 +1079,11 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
           </div>
         </div>
 
-        {/* TAB NAVIGATION: collapsible "Menu" on mobile, always-visible tabs on desktop */}
-        <div className="mt-6 pt-6 border-t border-slate-100 dark:border-slate-800" id="shop-tab-navigation">
-          <button
-            id="shop-tab-nav-toggle"
-            onClick={() => setTabNavOpen((v) => !v)}
-            className="lg:hidden w-full px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 text-xs font-black uppercase tracking-wider flex items-center justify-between cursor-pointer transition-colors"
-          >
-            <span className="flex items-center gap-2">
-              <Menu className="w-4 h-4" />
-              <span>Menu</span>
-            </span>
-            <svg
-              className={`w-4 h-4 transition-transform duration-150 ${tabNavOpen ? 'rotate-180' : ''}`}
-              viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
-            >
-              <polyline points="6 9 12 15 18 9" />
-            </svg>
-          </button>
+        {/* DESKTOP TAB NAVIGATION (phones use the sticky bottom tab bar with quick Scan) */}
+        <div className="hidden lg:block mt-6 pt-6 border-t border-slate-100 dark:border-slate-800" id="shop-tab-navigation">
           <div
             id="shop-tab-nav-items"
-            className={`${tabNavOpen ? 'flex' : 'hidden'} lg:flex flex-wrap gap-2 mt-2 lg:mt-3`}
+            className="flex flex-wrap gap-2"
           >
             {[
               { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -1110,7 +1096,10 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
               return (
                 <button
                   key={tab.id}
-                  onClick={() => setActiveTab(tab.id as any)}
+                  onClick={() => {
+                    setActiveTab(tab.id as any);
+                    setTabNavOpen(false);
+                  }}
                   className={`px-4 py-2 rounded-xl text-xs font-semibold uppercase tracking-wider flex items-center gap-2 transition-all cursor-pointer ${
                     isActive
                       ? 'bg-emerald-600 text-white shadow-sm'
@@ -1125,46 +1114,46 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
           </div>
         </div>
 
-        {/* FINANCIAL SUMMARY HIGHLIGHT CARDS - Always visible */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-6 pt-6 border-t border-slate-100 dark:border-slate-800" id="shop-stats-grids">
+        {/* FINANCIAL SUMMARY HIGHLIGHT CARDS - Compact 2x2 on mobile, 4-col on desktop */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 mt-5 sm:mt-6 pt-5 sm:pt-6 border-t border-slate-100 dark:border-slate-800" id="shop-stats-grids">
           
-          <div className="bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-4 flex items-center gap-4">
-            <div className="p-3 bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
-              <DollarSign className="w-5 h-5" />
+          <div className="mi-touch-card bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3.5 min-w-0">
+            <div className="w-9 h-9 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
+              <DollarSign className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
-            <div>
-              <span className="text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block">Net Earnings</span>
-              <span className="text-lg font-bold text-slate-800 dark:text-slate-100">{totalEarnings.toLocaleString()} RWF</span>
-            </div>
-          </div>
-
-          <div className="bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-4 flex items-center gap-4">
-            <div className="p-3 bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
-              <Tag className="w-5 h-5" />
-            </div>
-            <div>
-              <span className="text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block">Total Discounts Saved</span>
-              <span className="text-lg font-bold text-slate-800 dark:text-slate-100">{totalDiscountsGiven.toLocaleString()} RWF</span>
+            <div className="min-w-0">
+              <span className="text-[10px] sm:text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block leading-tight break-words">Net Earnings</span>
+              <span className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100 block truncate mt-0.5">{totalEarnings.toLocaleString()} RWF</span>
             </div>
           </div>
 
-          <div className="bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-4 flex items-center gap-4">
-            <div className="p-3 bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
-              <ShoppingBag className="w-5 h-5" />
+          <div className="mi-touch-card bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3.5 min-w-0">
+            <div className="w-9 h-9 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
+              <Tag className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
-            <div>
-              <span className="text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block">Gross Sales Value</span>
-              <span className="text-lg font-bold text-slate-800 dark:text-slate-100">{totalAmountBefore.toLocaleString()} RWF</span>
+            <div className="min-w-0">
+              <span className="text-[10px] sm:text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block leading-tight break-words">Discounts Saved</span>
+              <span className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100 block truncate mt-0.5">{totalDiscountsGiven.toLocaleString()} RWF</span>
             </div>
           </div>
 
-          <div className="bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-4 flex items-center gap-4">
-            <div className="p-3 bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
-              <History className="w-5 h-5" />
+          <div className="mi-touch-card bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3.5 min-w-0">
+            <div className="w-9 h-9 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
+              <ShoppingBag className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
-            <div>
-              <span className="text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block">Total Transactions</span>
-              <span className="text-lg font-bold text-slate-800 dark:text-slate-100">{totalSalesCount} Scans</span>
+            <div className="min-w-0">
+              <span className="text-[10px] sm:text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block leading-tight break-words">Gross Sales Value</span>
+              <span className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100 block truncate mt-0.5">{totalAmountBefore.toLocaleString()} RWF</span>
+            </div>
+          </div>
+
+          <div className="mi-touch-card bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3.5 min-w-0">
+            <div className="w-9 h-9 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
+              <History className="w-4 h-4 sm:w-5 sm:h-5" />
+            </div>
+            <div className="min-w-0">
+              <span className="text-[10px] sm:text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block leading-tight break-words">Transactions</span>
+              <span className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100 block truncate mt-0.5">{totalSalesCount} Scans</span>
             </div>
           </div>
 
@@ -2102,22 +2091,20 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
         )}
       </div>
 
-      {/* Keep the last rows clear of the floating scan button */}
-      {activeTab === 'dashboard' && <div className="h-24" aria-hidden="true" />}
+      {/* Keep the last rows clear of the floating scan button on desktop */}
+      {activeTab === 'dashboard' && <div className="hidden lg:block h-24" aria-hidden="true" />}
 
-      {/* FLOATING SCAN ACTION — bottom center, transparent wrapper with a QR
-          tile and label so it does not cover the page with a green panel. */}
+      {/* DESKTOP FLOATING SCAN ACTION */}
       {activeTab === 'dashboard' && (
         <button
           type="button"
           onClick={() => setScanModalOpen(true)}
           aria-label="Scan card"
           title="Scan card"
-          className="group fixed bottom-6 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center gap-1.5 bg-transparent border-0 p-0 cursor-pointer"
+          className="hidden lg:flex group fixed bottom-6 left-1/2 -translate-x-1/2 z-40 flex-col items-center gap-1.5 bg-transparent border-0 p-0 cursor-pointer"
         >
           <span
-            className="flex h-16 w-16 items-center justify-center rounded-[1.35rem] text-white shadow-lg shadow-indigo-500/40 ring-1 ring-white/25 transition-transform duration-150 group-hover:-translate-y-0.5 group-active:scale-95"
-            style={{ background: "linear-gradient(135deg, #9a9cf5 0%, #6d6ff2 45%, #4f46e5 100%)" }}
+            className="flex h-16 w-16 items-center justify-center rounded-[1.35rem] bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg shadow-emerald-600/35 ring-1 ring-white/25 transition-all duration-150 group-hover:-translate-y-0.5 group-active:scale-95"
           >
             <QrCode className="w-8 h-8" />
           </span>
@@ -2126,6 +2113,82 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
           </span>
         </button>
       )}
+
+      {/* MOBILE STICKY BOTTOM NAVIGATION BAR (one-tap Scan from every tab) */}
+      <nav
+        aria-label="Shop mobile navigation"
+        id="shop-mobile-bottom-nav"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_20px_rgba(15,23,42,0.08)] pb-safe"
+      >
+        <div className="grid grid-cols-5 items-end px-1 pt-1.5 pb-1 max-w-lg mx-auto">
+          {[
+            { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
+            { id: 'products', label: 'Products', icon: ShoppingBag },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(tab.id as any);
+                  setTabNavOpen(false);
+                }}
+                className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-bold active:scale-95 transition-all cursor-pointer ${
+                  isActive
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+
+          {/* Raised center Quick Scan action */}
+          <button
+            type="button"
+            onClick={() => setScanModalOpen(true)}
+            aria-label="Scan member QR card"
+            className="flex flex-col items-center justify-center -mt-5 pb-1 cursor-pointer active:scale-95 transition-transform"
+          >
+            <span className="w-13 h-13 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg shadow-emerald-600/35 ring-4 ring-white dark:ring-slate-900 flex items-center justify-center">
+              <QrCode className="w-6 h-6" />
+            </span>
+            <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400 mt-1">
+              Scan
+            </span>
+          </button>
+
+          {[
+            { id: 'sales', label: 'Sales', icon: BarChart3 },
+            { id: 'account', label: 'Account', icon: Settings },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(tab.id as any);
+                  setTabNavOpen(false);
+                }}
+                className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-bold active:scale-95 transition-all cursor-pointer ${
+                  isActive
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
 
     </div>
   );

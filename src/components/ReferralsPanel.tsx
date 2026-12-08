@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Users,
   Wallet,
@@ -27,6 +27,9 @@ import {
   Legend,
 } from "recharts";
 import { getSupabase } from "../lib/supabaseClient";
+import { useLiveRefresh } from "../lib/useLiveRefresh";
+import LiveBadge from "./LiveBadge";
+import CircularLoader from "./CircularLoader";
 
 interface Referred {
   id: string;
@@ -325,35 +328,51 @@ export default function ReferralsPanel({
     setDateTo(to);
   };
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const lastSummaryKeyRef = useRef("");
+
+  const load = useCallback(async (opts?: { silent?: boolean; reconcile?: boolean }) => {
+    const silent = Boolean(opts?.silent);
+    const reconcile = Boolean(opts?.reconcile);
+    if (!silent) setLoading(true);
     try {
       const qs = new URLSearchParams();
       if (dateFrom) qs.set("from", dateFrom);
       if (dateTo) qs.set("to", dateTo);
+      if (reconcile) qs.set("reconcile", "1");
       const url = `/api/db/referrals/summary${qs.toString() ? `?${qs.toString()}` : ""}`;
       const { data: d, error: e } = await getSupabase().get<Summary>(url);
       if (e || !d) {
-        setError(e?.message || "Could not load referrals.");
-        return;
+        if (!silent) setError(e?.message || "Could not load referrals.");
+        throw new Error(e?.message || "Could not load referrals.");
       }
       setError("");
-      setData(d);
+      const fp = JSON.stringify(d);
+      if (fp !== lastSummaryKeyRef.current) {
+        lastSummaryKeyRef.current = fp;
+        setData(d);
+      }
       if (!settingsLoaded) {
         setValueInput(String(d.settings.credit_value_rwf));
         setPerInput(String(d.settings.credits_per_referral));
         setSettingsLoaded(true);
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [dateFrom, dateTo, settingsLoaded]);
 
   useEffect(() => {
-    void load();
-    const t = setInterval(load, 15000);
-    return () => clearInterval(t);
+    void load().catch(() => undefined);
   }, [load]);
+
+  const referralsLive = useLiveRefresh(
+    () => load({ silent: true }),
+    {
+      intervalMs: 2000,
+      enabled: true,
+      pause: Boolean(payoutTarget) || busy,
+    },
+  );
 
   const loadPawapay = useCallback(async () => {
     const { data: d } = await getSupabase().get<PawapayStatus>("/api/db/referrals/pawapay/status");
@@ -645,7 +664,17 @@ export default function ReferralsPanel({
   };
 
   if (error) return <div className="p-6 text-sm text-red-600">{error}</div>;
-  if (!data) return <div className="p-10 text-center text-slate-400 text-sm">Loading referral metrics…</div>;
+  if (!data) {
+    return (
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-12">
+        <CircularLoader
+          size="lg"
+          label="Loading referral metrics…"
+          sublabel="Syncing credits, referrals, and payouts"
+        />
+      </div>
+    );
+  }
 
   const { totals: t, settings: s } = data;
   const canEditSettings = data.permissions?.can_edit_settings ?? true;
@@ -737,14 +766,23 @@ export default function ReferralsPanel({
               <b>first subscription</b>. Both administrators and managers can monitor metrics, confirm payments, and record payouts.
             </p>
           </div>
-          <button
-            type="button"
-            disabled={busy || loading}
-            onClick={() => void load()}
-            className="self-start shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
-          </button>
+          <div className="self-start shrink-0 flex items-center gap-2 flex-wrap">
+            <LiveBadge live={referralsLive} />
+            <button
+              type="button"
+              disabled={busy || loading}
+              onClick={() => void load({ reconcile: true }).catch(() => undefined)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-95 transition-all cursor-pointer"
+            >
+              {loading ? (
+                <CircularLoader inline size="xs" tone="emerald" label="Refreshing…" />
+              ) : (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5" /> Refresh
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
         {/* DATE FILTER BAR */}
@@ -1752,20 +1790,23 @@ export default function ReferralsPanel({
 
 export function ReferralMetricsStrip({ onOpenReferrals }: { onOpenReferrals: () => void }) {
   const [summary, setSummary] = useState<Summary | null>(null);
+  const lastFpRef = useRef("");
+
+  const load = useCallback(async () => {
+    const { data, error } = await getSupabase().get<Summary>("/api/db/referrals/summary");
+    if (error || !data) throw new Error(error?.message || "Failed to sync referral metrics");
+    const fp = JSON.stringify(data.totals) + ":" + JSON.stringify(data.settings);
+    if (fp !== lastFpRef.current) {
+      lastFpRef.current = fp;
+      setSummary(data);
+    }
+  }, []);
 
   useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      const { data } = await getSupabase().get<Summary>("/api/db/referrals/summary");
-      if (alive && data) setSummary(data);
-    };
-    void load();
-    const t = setInterval(load, 15000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, []);
+    void load().catch(() => undefined);
+  }, [load]);
+
+  useLiveRefresh(load, { intervalMs: 2000, enabled: true });
 
   if (!summary) return null;
   const { totals: t, settings: s } = summary;

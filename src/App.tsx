@@ -8,6 +8,7 @@ import RegisterPage from "./pages/RegisterPage";
 import ShopRegistrationPage from "./pages/ShopRegistrationPage";
 import CustomerPortal from "./components/CustomerPortal";
 import WelcomePage from "./components/WelcomePage";
+import CircularLoader from "./components/CircularLoader";
 import { applyTheme, getInitialTheme } from "./lib/theme";
 
 // Heavy routes load on demand: the dashboards pull in charting (recharts) and
@@ -151,12 +152,12 @@ function AppContent() {
   // Wait for session validation before rendering protected pages
   if (!authChecked) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-emerald-600 mx-auto mb-4"></div>
-          <p className="text-slate-500 text-sm">Verifying session...</p>
-        </div>
-      </div>
+      <CircularLoader
+        fullScreen
+        size="lg"
+        label="Verifying session…"
+        sublabel="Securing your dashboard connection"
+      />
     );
   }
 
@@ -208,12 +209,12 @@ export default function App() {
     <BrowserRouter>
       <React.Suspense
         fallback={
-          <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-            <div className="text-center">
-              <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-emerald-600 mx-auto mb-4"></div>
-              <p className="text-slate-500 text-sm">Loading…</p>
-            </div>
-          </div>
+          <CircularLoader
+            fullScreen
+            size="lg"
+            label="Loading…"
+            sublabel="Preparing your workspace"
+          />
         }
       >
         <AppContent />

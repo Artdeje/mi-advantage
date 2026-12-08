@@ -1,7 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { db } from "../lib/supabase";
 import { Shop } from "../types";
 import { ChevronLeft, ChevronRight, Store, X } from "./AdminIcons";
+import { useLiveRefresh } from "../lib/useLiveRefresh";
+import CircularLoader from "./CircularLoader";
 
 const AUTOPLAY_MS = 5000;
 
@@ -57,26 +59,41 @@ export default function PartnerCarousel({ overArtwork = false }: { overArtwork?:
   const [detail, setDetail] = useState<Shop | null>(null);
   const touchStart = useRef<number | null>(null);
   const mobileTrack = useRef<HTMLDivElement | null>(null);
+  const knownIdsRef = useRef<Set<string>>(new Set());
 
-  // Load the sanitized public partner directory. Landing data does not need
-  // 2-second polling; a minute is plenty for logos.
-  useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
-      const rows = await db.getPartners();
-      if (cancelled) return;
-      setPartners(rows.filter((s) => !!s.shop_name));
-      setLoading(false);
-    };
-    void load();
-    const id = window.setInterval(() => {
-      if (!document.hidden) void load();
-    }, 60000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(id);
-    };
+  const loadFull = useCallback(async () => {
+    const rows = (await db.getPartners()).filter((s) => !!s.shop_name);
+    knownIdsRef.current = new Set(rows.map((s) => s.id));
+    setPartners(rows);
+    setLoading(false);
   }, []);
+
+  useEffect(() => {
+    void loadFull();
+  }, [loadFull]);
+
+  // Lightweight 2-second live sync: skips base64 logos unless a new partner ID appears.
+  const syncLite = useCallback(async () => {
+    const lite = (await db.getPartnersLite()).filter((s) => !!s.shop_name);
+    if (lite.some((s) => !knownIdsRef.current.has(s.id))) {
+      await loadFull();
+      return;
+    }
+    knownIdsRef.current = new Set(lite.map((s) => s.id));
+    const keyOf = (rows: Shop[]) =>
+      rows
+        .map((r) => `${r.id}:${r.shop_name}:${r.discount_percent}:${r.business_type || ""}:${r.discount_scope || ""}:${r.description || ""}`)
+        .join("|");
+    setPartners((prev) => {
+      if (keyOf(prev) === keyOf(lite)) return prev;
+      return lite.map((r) => {
+        const existing = prev.find((p) => p.id === r.id);
+        return existing ? { ...existing, ...r, profile_picture: existing.profile_picture } : r;
+      });
+    });
+  }, [loadFull]);
+
+  useLiveRefresh(syncLite, { intervalMs: 2000, enabled: !loading });
 
   useEffect(() => {
     const onResize = () => setIsPhone(isPhoneWidth(window.innerWidth));
@@ -287,21 +304,25 @@ export default function PartnerCarousel({ overArtwork = false }: { overArtwork?:
             className={`flex ${reducedMotion ? "" : "transition-transform duration-700 ease-out"}`}
             style={{ transform: `translateX(-${index * (100 / perView)}%)` }}
           >
-            {loading
-              ? Array.from({ length: perView }).map((_, i) => (
-                  <div key={`sk-${i}`} style={{ flex: `0 0 ${100 / perView}%` }} className="px-2">
-                    <div className="h-36 rounded-2xl bg-slate-100 dark:bg-slate-800 animate-pulse" />
-                  </div>
-                ))
-              : tiles.map((shop, tileIndex) => (
-                  <div
-                    key={`${shop.id}-${tileIndex}`}
-                    style={{ flex: `0 0 ${100 / perView}%` }}
-                    className="px-2"
-                  >
-                    {renderTile(shop, `${shop.id}-${tileIndex}`, false)}
-                  </div>
-                ))}
+            {loading ? (
+              <div className="w-full py-10">
+                <CircularLoader
+                  size="md"
+                  tone={overArtwork ? "white" : "emerald"}
+                  label="Loading partner shops…"
+                />
+              </div>
+            ) : (
+              tiles.map((shop, tileIndex) => (
+                <div
+                  key={`${shop.id}-${tileIndex}`}
+                  style={{ flex: `0 0 ${100 / perView}%` }}
+                  className="px-2"
+                >
+                  {renderTile(shop, `${shop.id}-${tileIndex}`, false)}
+                </div>
+              ))
+            )}
           </div>
         </div>
 
@@ -320,14 +341,17 @@ export default function PartnerCarousel({ overArtwork = false }: { overArtwork?:
             touchStart.current = null;
           }}
         >
-          {loading
-            ? Array.from({ length: 3 }).map((_, i) => (
-                <div
-                  key={`msk-${i}`}
-                  className="shrink-0 w-full sm:w-[calc(50%-0.375rem)] h-52 sm:h-44 rounded-3xl bg-slate-100 dark:bg-slate-800 animate-pulse"
-                />
-              ))
-            : partners.map((shop) => renderTile(shop, `m-${shop.id}`, true))}
+          {loading ? (
+            <div className="w-full py-10">
+              <CircularLoader
+                size="md"
+                tone={overArtwork ? "white" : "emerald"}
+                label="Loading partner shops…"
+              />
+            </div>
+          ) : (
+            partners.map((shop) => renderTile(shop, `m-${shop.id}`, true))
+          )}
         </div>
 
         {!isPhone && partners.length > 1 && partners.length <= 12 && (

@@ -1,6 +1,6 @@
 import { BrandMonogram, deriveCardBrand } from './MemberCard';
 import { useNavigate } from "react-router-dom";
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   db,
   getCustomerCardBlockReason,
@@ -23,6 +23,9 @@ import {
   X,
 } from './AdminIcons';
 import ThemeToggle from './ThemeToggle';
+import LiveBadge from './LiveBadge';
+import CircularLoader from './CircularLoader';
+import { useLiveRefresh } from '../lib/useLiveRefresh';
 import type { Html5Qrcode } from 'html5-qrcode';
 
 export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }) {
@@ -342,6 +345,52 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
       setShopAutoSelected(true);
     }
   }, [isShopSession, shops, pendingShopCode, selectedShopId]);
+
+  const syncPortalLive = useCallback(async () => {
+    const lite = await db.getPartnersLite();
+    if (lite.length > 0) {
+      setShops((prev) => {
+        const keyOf = (rows: Shop[]) =>
+          rows.map((r) => `${r.id}:${r.shop_name}:${r.discount_percent}:${r.status || ''}:${r.business_type || ''}:${r.discount_scope || ''}`).join('|');
+        const hasNew = lite.some((r) => !prev.some((p) => p.id === r.id));
+        if (hasNew && prev.length > 0) {
+          void db.getPartners().then((full) => {
+            if (full.length > 0) setShops(full);
+          });
+        }
+        if (keyOf(prev) === keyOf(lite)) return prev;
+        return lite.map((r) => {
+          const existing = prev.find((p) => p.id === r.id);
+          return existing ? { ...existing, ...r, profile_picture: existing.profile_picture } : r;
+        });
+      });
+      setShopsLoaded(true);
+    }
+    if (scannedCustomer?.qr_code) {
+      const fresh = await db.getCustomerByQRCode(scannedCustomer.qr_code);
+      if (fresh) {
+        setScannedCustomer((prev) => {
+          if (!prev) return prev;
+          if (
+            prev.name === fresh.name &&
+            prev.card_status === fresh.card_status &&
+            prev.subscription_status === fresh.subscription_status &&
+            prev.valid_until === fresh.valid_until
+          ) {
+            return prev;
+          }
+          return { ...prev, ...fresh };
+        });
+        setCardOutcome((prev) => (prev ? getCardScanOutcome(fresh) : prev));
+      }
+    }
+  }, [scannedCustomer?.qr_code]);
+
+  const portalLive = useLiveRefresh(syncPortalLive, {
+    intervalMs: 2000,
+    enabled: shopsLoaded,
+    pause: isCameraScannerActive || isShopCameraActive || Boolean(pendingPinCustomer),
+  });
 
   // External QR-scanner deep link (?card=CUST-0001): authenticate the card
   // and route to the partner directory (or fill the shop terminal form).
@@ -881,8 +930,9 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
             <span>Home</span>
           </a>
           <div className="flex items-center gap-2">
+            <LiveBadge live={portalLive} compact />
             {!partnersPageVisible && (
-              <a href="/login" className="px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 text-slate-700 dark:text-slate-200 rounded-xl text-[11px] font-bold uppercase tracking-wider transition-all">
+              <a href="/login" className="px-3 sm:px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 text-slate-700 dark:text-slate-200 rounded-xl text-[11px] font-bold uppercase tracking-wider active:scale-95 transition-all">
                 Partner Login
               </a>
             )}
@@ -890,16 +940,16 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-6 md:p-8 shadow-sm space-y-8" id="home-transaction-portal">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl p-4 sm:p-6 md:p-8 shadow-sm space-y-6 sm:space-y-8" id="home-transaction-portal">
       
       {/* Title Header - hidden once a member is verified (decluttered result view) */}
       {!partnersPageVisible && (
       <div className="flex items-center gap-3 border-b border-slate-100 dark:border-slate-800 pb-5">
-        <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
+        <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm shrink-0">
           <QrCode className="w-6 h-6" />
         </div>
-        <div>
-          <h2 className="text-xl font-bold text-slate-800 dark:text-slate-100 tracking-tight">
+        <div className="min-w-0">
+          <h2 className="text-lg sm:text-xl font-bold text-slate-800 dark:text-slate-100 tracking-tight">
             {customization?.scan_title || 'Member Scan & Loyalty Terminal'}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -915,10 +965,10 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
         <div
           id="card-verifying-banner"
           role="status"
-          className="flex items-center gap-3 rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 p-4"
+          className="flex items-center gap-3.5 rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 p-4"
         >
-          <span className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-            <RefreshCw className="w-5 h-5 animate-spin" />
+          <span className="w-10 h-10 rounded-full bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center shrink-0">
+            <CircularLoader inline size="sm" tone="emerald" />
           </span>
           <div className="min-w-0">
             <p className="text-sm font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
@@ -1070,7 +1120,9 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
                 </div>
               </div>
               {!shopsLoaded ? (
-                <p className="text-xs text-slate-400 py-6 text-center">Loading partner outlets…</p>
+                <div className="py-8">
+                  <CircularLoader size="md" label="Loading partner outlets…" />
+                </div>
               ) : shops.length === 0 ? (
                 <p className="text-xs text-slate-400 py-6 text-center">No partner shops yet — check back soon.</p>
               ) : (
@@ -1080,7 +1132,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
                       key={s.id}
                       type="button"
                       onClick={() => setDetailShop(s)}
-                      className="text-left bg-slate-50 dark:bg-slate-950/40 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 rounded-2xl p-4 transition-all cursor-pointer group"
+                      className="mi-touch-card text-left bg-slate-50 dark:bg-slate-950/40 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 rounded-2xl p-4 cursor-pointer group"
                     >
                       <div className="flex items-center gap-3">
                         {s.profile_picture ? (
