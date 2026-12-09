@@ -1,15 +1,15 @@
 // ============================================================
-// Member card subscription payments via PawaPay Merchant API v2 & Cash.
+// Member card registration payments via PawaPay Merchant API v2 & Cash.
+//   - Only authenticated Administrators and Managers can register cards.
 //   - Server ALWAYS determines amount from payment_settings.subscription_fee_rwf
 //     (never trusts client-supplied amounts).
-//   - Self-registration (/join): member verifies ownership of their newly
-//     issued unpaid card via customer_id (or qr_code) + 4-digit activation_pin.
-//   - Admin registration (POST /api/db/customers/register-paid):
-//       * CASH: atomically saves active/paid card + completed CASH ledger row.
+//   - Staff registration (POST /api/db/customers/register-paid):
 //       * PawaPay: stores draft in pending_card_json (customer_id = NULL) and
-//         ONLY creates the customer row once PawaPay verifies COMPLETED.
-//         On REJECTED / FAILED / AMOUNT_MISMATCH, clears pending_card_json and
-//         never inserts into `customers`.
+//         ONLY creates the active/paid customer row automatically once PawaPay
+//         verifies COMPLETED (via callback, 2s status polling, or 15s background
+//         reconciliation). On REJECTED / FAILED / AMOUNT_MISMATCH, clears
+//         pending_card_json and never inserts into `customers`.
+//       * CASH: atomically saves active/paid card + completed CASH ledger row.
 //   - Never trusts webhook payloads: always re-fetches real status from
 //     GET /v2/deposits/{depositId}.
 //   - On COMPLETED: runs `safeSettle()` so any referrer earns their credit.
@@ -18,13 +18,8 @@ import type { Express, Request, Response } from "express";
 import { getPool, poolQuery, uid, dbErrorMessage, isDbConnectionError, isEmailNotNullError } from "./db";
 import {
   clientIpOf,
-  createLockoutTracker,
   createRateLimiter,
   generatePin,
-  sanitizeRow,
-  signPinToken,
-  timingSafeEqualStr,
-  verifyPinToken,
 } from "./security";
 import {
   PawapayError,
@@ -51,22 +46,17 @@ interface PendingCardDraft {
   customer_type: "other";
   referee_number: string;
   initiated_by: string;
+  initiated_role?: string;
 }
 
 const NOT_FOUND_GRACE_MS = 3 * 60_000;
 const DEPOSIT_CONFIG_CACHE_MS = 60_000;
-const DEDUPE_WINDOW_MS = 90_000;
 const DEPOSIT_RECONCILE_THROTTLE_MS = 15_000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 let lastDepositLogReconcileAt = 0;
 
-const predictIpLimit = createRateLimiter({ windowMs: 60_000, max: 15 });
-const depositInitIpLimit = createRateLimiter({ windowMs: 60_000, max: 8 });
-const depositInitPhoneLimit = createRateLimiter({ windowMs: 5 * 60_000, max: 4 });
 const adminDepositInitIpLimit = createRateLimiter({ windowMs: 60_000, max: 15 });
 const adminDepositInitPhoneLimit = createRateLimiter({ windowMs: 5 * 60_000, max: 6 });
-const depositStatusIpLimit = createRateLimiter({ windowMs: 60_000, max: 90 });
-const depositPinLockout = createLockoutTracker({ maxFailures: 5, lockoutMs: 15 * 60_000 });
 
 let depositSchemaReady: Promise<void> | null = null;
 export function ensureDepositSchema(): Promise<void> {
@@ -498,12 +488,11 @@ export async function applyDepositStatus(
     }
 
     if (createdAdminCard && finalCustomerId) {
-      const isSelfReg = actorEmail === "self-registration";
       await audit(
-        isSelfReg ? "Customer Self-Registered (PawaPay)" : "Card Registered (PawaPay)",
-        isSelfReg ? "System" : "Admin",
+        "Card Registered (PawaPay)",
+        "Admin",
         actorEmail,
-        `Verified PawaPay deposit of ${row.amount_rwf} RWF via ${row.provider} (+${row.phone}, txn ${txnId || "n/a"}). Issued active paid card ${finalQrCode} to ${row.customer_name}, valid until ${nextValidUntil}.${emailFallbackNote}`,
+        `Verified PawaPay deposit of ${row.amount_rwf} RWF via ${row.provider} (+${row.phone}, txn ${txnId || "n/a"}). Automatically created active paid card ${finalQrCode} for ${row.customer_name}, valid until ${nextValidUntil}.${emailFallbackNote}`,
         finalCustomerId,
       );
       await safeSettle();
@@ -536,12 +525,11 @@ export async function applyDepositStatus(
       [code, reason, txnId, depositId],
     );
     if (upd.affectedRows > 0) {
-      const isPendingAdminCard = !row.customer_id;
       await audit(
-        isPendingAdminCard ? "Card Registration Payment Failed" : "Subscription Deposit Failed",
-        isPendingAdminCard ? "Admin" : "System",
-        isPendingAdminCard ? String(row.initiated_by || "admin") : "pawapay",
-        `PawaPay deposit of ${row.amount_rwf} RWF for ${label} (+${row.phone}) failed: ${code} — ${st.failureMessage || reason}.${isPendingAdminCard ? " Card was NOT saved." : ""}`,
+        "Card Registration Payment Failed",
+        "Admin",
+        String(row.initiated_by || "admin"),
+        `PawaPay deposit of ${row.amount_rwf} RWF for ${label} (+${row.phone}) failed: ${code} — ${st.failureMessage || reason}. Card was NOT saved.`,
         row.customer_id || undefined,
       );
     }
@@ -591,6 +579,7 @@ export async function reconcilePendingDeposits(limit = 25): Promise<number> {
     "SELECT * FROM subscription_deposits WHERE status = 'processing' AND pawapay_id IS NOT NULL ORDER BY created_at ASC LIMIT ?",
     [limit],
   );
+  if (!rows?.length) return 0;
   let resolved = 0;
   await Promise.allSettled(
     (rows as Row[]).map(async (row) => {
@@ -602,11 +591,21 @@ export async function reconcilePendingDeposits(limit = 25): Promise<number> {
 }
 
 let depositReconcileTimer: NodeJS.Timeout | null = null;
+let depositReconcileBusy = false;
 function startDepositReconciler() {
   if (depositReconcileTimer) return;
+  // Reconcile any still-processing PawaPay deposits every 15s (zero PawaPay API
+  // calls when no processing deposits exist) so cards auto-create promptly even
+  // if the admin/manager closes the modal or a webhook is delayed.
   depositReconcileTimer = setInterval(() => {
-    reconcilePendingDeposits().catch((e) => console.error("Deposit reconcile failed:", e?.message || e));
-  }, 2 * 60_000);
+    if (depositReconcileBusy) return;
+    depositReconcileBusy = true;
+    reconcilePendingDeposits()
+      .catch((e) => console.error("Deposit reconcile failed:", e?.message || e))
+      .finally(() => {
+        depositReconcileBusy = false;
+      });
+  }, 15_000);
   depositReconcileTimer.unref?.();
 }
 
@@ -628,39 +627,6 @@ function fail(res: Response, err: any) {
   res.status(500).json({ error: "Internal server error." });
 }
 
-async function verifyMemberOwnership(
-  customerId: string,
-  qrCode: string,
-  pin: string,
-): Promise<{ ok: boolean; customer?: Row; status?: number; error?: string }> {
-  const cleanId = customerId.trim();
-  const cleanCode = qrCode.trim().toUpperCase();
-  const cleanPin = pin.trim();
-  if ((!cleanId && !cleanCode) || !cleanPin) {
-    return { ok: false, status: 400, error: "Card identifier and 4-digit activation PIN are required." };
-  }
-  const lockKey = cleanCode || cleanId;
-  const lock = depositPinLockout.isLocked(lockKey);
-  if (lock.locked) {
-    return {
-      ok: false,
-      status: 429,
-      error: `Too many incorrect PIN attempts for this card. Try again in ${Math.ceil(lock.retryAfterSec / 60)} min.`,
-    };
-  }
-  const [rows]: any = cleanId
-    ? await poolQuery("SELECT * FROM customers WHERE id = ? LIMIT 1", [cleanId])
-    : await poolQuery("SELECT * FROM customers WHERE UPPER(qr_code) = ? LIMIT 1", [cleanCode]);
-  const cust = rows?.[0];
-  if (!cust) return { ok: false, status: 404, error: "Card record not found." };
-  if (!cust.activation_pin || !timingSafeEqualStr(String(cust.activation_pin), cleanPin)) {
-    depositPinLockout.recordFailure(lockKey);
-    return { ok: false, status: 403, error: "Incorrect activation PIN for this card." };
-  }
-  depositPinLockout.clear(lockKey);
-  return { ok: true, customer: cust };
-}
-
 function defaultUssdFor(provider: string): string {
   if (provider === "MTN_MOMO_RWA") return "*182*7*1#";
   if (provider === "AIRTEL_RWA") return "*182*5*6*1#";
@@ -669,7 +635,8 @@ function defaultUssdFor(provider: string): string {
 
 function requireStaff(req: Request, res: Response): boolean {
   const s = (req as any).session;
-  if (!s || s.role !== "admin") {
+  const adminRole = String(s?.adminRole || "admin");
+  if (!s || s.role !== "admin" || !["super_admin", "admin", "manager"].includes(adminRole)) {
     res.status(403).json({ error: "Administrator or manager session required." });
     return false;
   }
@@ -679,8 +646,9 @@ function requireStaff(req: Request, res: Response): boolean {
 export function registerDepositRoutes(app: Express) {
   startDepositReconciler();
 
-  // ---- Public: Sanitized deposit availability & fee for /join ----
-  app.get("/api/db/auth/deposit-config", async (_req, res) => {
+  // ---- Staff (Admin / Super Admin / Manager): Card registration deposit config ----
+  app.get("/api/db/customers/deposit-config", async (req, res) => {
+    if (!requireStaff(req, res)) return;
     try {
       const cfg = await loadPawapayConfig();
       if (!cfg.depositsConfigured) {
@@ -706,346 +674,6 @@ export function registerDepositRoutes(app: Express) {
         env: cfg.env,
         amount_rwf: cfg.subscriptionFeeRwf,
         providers: active,
-      });
-    } catch (err: any) {
-      fail(res, err);
-    }
-  });
-
-  // ---- Public: Predict mobile-money provider for a Rwandan phone number ----
-  app.post("/api/db/auth/predict-deposit-provider", async (req, res) => {
-    const rl = predictIpLimit.check(clientIpOf(req));
-    if (!rl.allowed) {
-      res.status(429).json({ error: `Too many requests. Try again in ${rl.retryAfterSec}s.` });
-      return;
-    }
-    try {
-      const cfg = await loadPawapayConfig();
-      if (!cfg.depositsConfigured) {
-        res.status(503).json({ error: "Instant mobile-money payment is currently unavailable." });
-        return;
-      }
-      const phone = normalizeRwandaMsisdn(req.body?.phone);
-      if (phone.length < 11) {
-        res.status(400).json({ error: "Enter a valid Rwandan mobile number (e.g. 0788 123 456 or +250722...)." });
-        return;
-      }
-      const predicted = await predictProvider(phone, { forDeposit: true });
-      if (predicted.country !== "RWA") {
-        res.status(400).json({ error: "Only Rwandan (RWF) mobile-money numbers are supported." });
-        return;
-      }
-      res.json({
-        phone: predicted.phoneNumber,
-        provider: predicted.provider,
-        ussd_code: defaultUssdFor(predicted.provider),
-      });
-    } catch (err: any) {
-      fail(res, err);
-    }
-  });
-
-  // ---- Public (PIN-verified): Initiate PawaPay mobile-money deposit for card subscription ----
-  app.post("/api/db/auth/initiate-deposit", async (req, res) => {
-    const ipRl = depositInitIpLimit.check(clientIpOf(req));
-    if (!ipRl.allowed) {
-      res.status(429).json({ error: `Too many payment attempts. Try again in ${ipRl.retryAfterSec}s.` });
-      return;
-    }
-    try {
-      const cfg = await loadPawapayConfig();
-      if (!cfg.depositsConfigured) {
-        res.status(503).json({ error: "Instant mobile-money payments are not enabled right now. Submit a manual transaction code instead." });
-        return;
-      }
-
-      const auth = await verifyMemberOwnership(
-        String(req.body?.customer_id || req.body?.customerId || ""),
-        String(req.body?.qr_code || req.body?.qrCode || ""),
-        String(req.body?.activation_pin || req.body?.pin || ""),
-      );
-      if (!auth.ok || !auth.customer) {
-        res.status(auth.status || 403).json({ error: auth.error || "Forbidden." });
-        return;
-      }
-      const cust = auth.customer;
-
-      if (cust.subscription_status === "paid" && cust.card_status === "active") {
-        res.json({
-          ok: true,
-          already_paid: true,
-          status: "completed",
-          customer: sanitizeRow("customers", cust, undefined),
-          message: "Your subscription is already active.",
-        });
-        return;
-      }
-
-      // Amount is ALWAYS read from server-side payment_settings (never client body).
-      const amountRwf = cfg.subscriptionFeeRwf;
-
-      const rawPhone = normalizeRwandaMsisdn(req.body?.phone || cust.phone);
-      if (rawPhone.length < 11) {
-        res.status(400).json({ error: "Enter a valid Rwandan mobile-money number (e.g. +25078... or +25072...)." });
-        return;
-      }
-
-      const phoneRl = depositInitPhoneLimit.check(rawPhone);
-      if (!phoneRl.allowed) {
-        res.status(429).json({
-          error: `Too many payment prompts sent to this phone number. Wait ${Math.ceil(phoneRl.retryAfterSec / 60)} min and retry.`,
-        });
-        return;
-      }
-
-      await ensureDepositSchema();
-
-      // Deduplicate against an active recent deposit prompt for this card.
-      const [recentRows]: any = await poolQuery(
-        "SELECT * FROM subscription_deposits WHERE customer_id = ? AND status = 'processing' AND pawapay_id IS NOT NULL ORDER BY created_at DESC LIMIT 1",
-        [cust.id],
-      );
-      if (recentRows?.[0]) {
-        const recent = recentRows[0];
-        const ageMs = Date.now() - new Date(recent.created_at).getTime();
-        const checked = await applyDepositStatus(recent, await checkDepositStatus(String(recent.pawapay_id)));
-        if (checked.status === "completed") {
-          const [fresh]: any = await poolQuery("SELECT * FROM customers WHERE id = ? LIMIT 1", [cust.id]);
-          res.json({
-            ok: true,
-            deposit_id: recent.id,
-            status: "completed",
-            already_paid: true,
-            amount_rwf: Number(recent.amount_rwf),
-            phone: recent.phone,
-            provider: recent.provider,
-            provider_txn_id: checked.providerTxnId,
-            customer: fresh?.[0] ? sanitizeRow("customers", fresh[0], undefined) : undefined,
-            message: "Payment already completed! Your 1-year card is active.",
-          });
-          return;
-        }
-        if (checked.status === "processing" && ageMs < DEDUPE_WINDOW_MS) {
-          res.json({
-            ok: true,
-            existing: true,
-            deposit_id: recent.id,
-            status: "processing",
-            provider_status: checked.providerStatus,
-            amount_rwf: Number(recent.amount_rwf),
-            phone: recent.phone,
-            provider: recent.provider,
-            ussd_code: defaultUssdFor(String(recent.provider)),
-            env: recent.env || cfg.env,
-            message: `A payment prompt for ${Number(recent.amount_rwf).toLocaleString()} RWF is already pending on +${recent.phone}. Check your phone to enter your Mobile Money PIN.`,
-          });
-          return;
-        }
-      }
-
-      // 1. Validate phone & predict provider with PawaPay
-      const predicted = await predictProvider(rawPhone, { forDeposit: true });
-      if (predicted.country !== "RWA") {
-        res.status(400).json({ error: "Only Rwandan (RWF) mobile-money numbers are supported." });
-        return;
-      }
-      const requested = String(req.body?.provider || "").trim().toUpperCase();
-      const provider = /^[A-Z_]+_RWA$/.test(requested) ? requested : predicted.provider;
-      const phoneNumber = predicted.phoneNumber;
-
-      // 2. Verify provider is enabled for DEPOSIT & amount fits provider limits
-      const depositProviders = await getCachedDepositProviders(cfg.env);
-      const cap = depositProviders.find((p) => p.provider === provider);
-      if (depositProviders.length === 0) {
-        res.status(503).json({ error: "Mobile-money deposits are not currently enabled on the merchant account." });
-        return;
-      }
-      if (!cap) {
-        const available = depositProviders.map((p) => p.displayName).join(", ");
-        res.status(400).json({ error: `${provider} is not enabled for deposits. Available: ${available}.` });
-        return;
-      }
-      if (cap.status === "CLOSED") {
-        res.status(503).json({ error: `${cap.displayName} deposits are temporarily unavailable. Please try again later.` });
-        return;
-      }
-      if (cap.minAmount !== undefined && amountRwf < cap.minAmount) {
-        res.status(400).json({
-          error: `Configured subscription fee (${amountRwf.toLocaleString()} RWF) is below ${cap.displayName}'s minimum of ${cap.minAmount.toLocaleString()} RWF. An administrator can adjust this under Settings → Payment API.`,
-        });
-        return;
-      }
-      if (cap.maxAmount !== undefined && amountRwf > cap.maxAmount) {
-        res.status(400).json({
-          error: `Configured subscription fee (${amountRwf.toLocaleString()} RWF) exceeds ${cap.displayName}'s maximum of ${cap.maxAmount.toLocaleString()} RWF.`,
-        });
-        return;
-      }
-
-      // 3. Persist deposit UUID BEFORE calling PawaPay (crash/timeout reconciliation safety)
-      const depositId = uid("dep");
-      const pawapayId = newPayoutUuid();
-      await poolQuery(
-        `INSERT INTO subscription_deposits
-           (id, customer_id, qr_code, customer_name, amount_rwf, currency, phone, provider, pawapay_id, env, status, provider_status)
-         VALUES (?,?,?,?,?, 'RWF', ?,?,?,?, 'processing', 'SUBMITTING')`,
-        [depositId, cust.id, String(cust.qr_code || ""), String(cust.name || ""), amountRwf, phoneNumber, provider, pawapayId, cfg.env],
-      );
-
-      await audit(
-        "Subscription Deposit Initiated",
-        "System",
-        "self-registration",
-        `Requested ${amountRwf} RWF deposit for ${cust.name} (${cust.qr_code}) from +${phoneNumber} via PawaPay/${provider} [${cfg.env}].`,
-        cust.id,
-      );
-
-      // 4. Send deposit request to PawaPay (triggers PIN push on member's phone)
-      let outcome: DepositOutcome = "processing";
-      let providerStatus = "ACCEPTED";
-      let failureReason = "";
-      try {
-        const init = await initiateDeposit({
-          depositId: pawapayId,
-          amountRwf,
-          phoneNumber,
-          provider,
-          clientReferenceId: String(cust.qr_code || cust.id),
-          message: cfg.depositMessage,
-          metadata: [{ cardId: String(cust.qr_code || "") }],
-        });
-        if (init.outcome === "REJECTED") {
-          const code = String(init.failureCode || "REJECTED").slice(0, 80);
-          const reason = friendlyDepositFailure(code, init.failureMessage).slice(0, 500);
-          await poolQuery(
-            "UPDATE subscription_deposits SET status = 'failed', provider_status = 'REJECTED', failure_code = ?, failure_reason = ? WHERE id = ?",
-            [code, reason, depositId],
-          );
-          await audit(
-            "Subscription Deposit Rejected",
-            "System",
-            "pawapay",
-            `PawaPay rejected ${amountRwf} RWF deposit for ${cust.qr_code} (+${phoneNumber}): ${code} — ${init.failureMessage || reason}.`,
-            cust.id,
-          );
-          res.status(400).json({ error: reason, failure_code: code, deposit_id: depositId, status: "failed" });
-          return;
-        }
-        if (init.outcome === "UNKNOWN") {
-          const [rowRes]: any = await poolQuery("SELECT * FROM subscription_deposits WHERE id = ?", [depositId]);
-          const applied = await applyDepositStatus(rowRes[0], await checkDepositStatus(pawapayId));
-          outcome = applied.status;
-          providerStatus = applied.providerStatus;
-          failureReason = applied.failureReason;
-        } else {
-          await poolQuery(
-            "UPDATE subscription_deposits SET provider_status = 'ACCEPTED' WHERE id = ? AND status = 'processing'",
-            [depositId],
-          );
-        }
-      } catch (err: any) {
-        if (err instanceof PawapayError) {
-          const code = String(err.failureCode || "ERROR").slice(0, 80);
-          await poolQuery(
-            "UPDATE subscription_deposits SET status = 'failed', provider_status = 'ERROR', failure_code = ?, failure_reason = ? WHERE id = ?",
-            [code, err.message.slice(0, 500), depositId],
-          );
-          res.status(err.status === 429 ? 429 : 502).json({ error: err.message, failure_code: code, deposit_id: depositId, status: "failed" });
-          return;
-        }
-        throw err;
-      }
-
-      const ussdCode = cap.ussdCode || defaultUssdFor(provider);
-      res.json({
-        ok: true,
-        deposit_id: depositId,
-        status: outcome,
-        provider_status: providerStatus,
-        amount_rwf: amountRwf,
-        phone: phoneNumber,
-        provider,
-        provider_name: cap.displayName,
-        ussd_code: ussdCode,
-        env: cfg.env,
-        failure_reason: failureReason || undefined,
-        message:
-          outcome === "completed"
-            ? "Payment completed! Your 1-year card is now active."
-            : outcome === "failed"
-              ? failureReason || "Payment failed."
-              : `Payment request sent to +${phoneNumber} (${cap.displayName}). Enter your Mobile Money PIN on your phone to pay ${amountRwf.toLocaleString()} RWF.`,
-      });
-    } catch (err: any) {
-      fail(res, err);
-    }
-  });
-
-  // ---- Public (PIN-verified): Poll status of a card subscription deposit ----
-  app.post("/api/db/auth/deposit-status", async (req, res) => {
-    const rl = depositStatusIpLimit.check(clientIpOf(req));
-    if (!rl.allowed) {
-      res.status(429).json({ error: `Too many status checks. Try again in ${rl.retryAfterSec}s.` });
-      return;
-    }
-    try {
-      const depositId = String(req.body?.deposit_id || req.body?.depositId || "").trim();
-      if (!depositId) {
-        res.status(400).json({ error: "deposit_id is required." });
-        return;
-      }
-      const auth = await verifyMemberOwnership(
-        String(req.body?.customer_id || req.body?.customerId || ""),
-        String(req.body?.qr_code || req.body?.qrCode || ""),
-        String(req.body?.activation_pin || req.body?.pin || ""),
-      );
-      if (!auth.ok || !auth.customer) {
-        res.status(auth.status || 403).json({ error: auth.error || "Forbidden." });
-        return;
-      }
-      await ensureDepositSchema();
-      const [rows]: any = await poolQuery(
-        "SELECT * FROM subscription_deposits WHERE id = ? AND customer_id = ? LIMIT 1",
-        [depositId, auth.customer.id],
-      );
-      const row = rows?.[0];
-      if (!row) {
-        res.status(404).json({ error: "Deposit record not found." });
-        return;
-      }
-
-      let status: DepositOutcome = row.status as DepositOutcome;
-      let providerStatus = String(row.provider_status || "");
-      let failureCode = String(row.failure_code || "");
-      let failureReason = String(row.failure_reason || "");
-      let providerTxnId = String(row.provider_txn_id || "");
-
-      if (status === "processing" && row.pawapay_id) {
-        const cfg = await loadPawapayConfig();
-        if (hasActivePawapayToken(cfg)) {
-          const applied = await applyDepositStatus(row, await checkDepositStatus(String(row.pawapay_id)));
-          status = applied.status;
-          providerStatus = applied.providerStatus;
-          failureCode = applied.failureCode;
-          failureReason = applied.failureReason;
-          providerTxnId = applied.providerTxnId;
-        }
-      }
-
-      const [freshCust]: any = await poolQuery("SELECT * FROM customers WHERE id = ? LIMIT 1", [auth.customer.id]);
-      res.json({
-        ok: true,
-        deposit_id: row.id,
-        status,
-        provider_status: providerStatus,
-        provider_txn_id: providerTxnId,
-        failure_code: failureCode,
-        failure_reason: failureReason,
-        amount_rwf: Number(row.amount_rwf),
-        phone: row.phone,
-        provider: row.provider,
-        ussd_code: defaultUssdFor(String(row.provider)),
-        customer: freshCust?.[0] ? sanitizeRow("customers", freshCust[0], undefined) : undefined,
       });
     } catch (err: any) {
       fail(res, err);
@@ -1491,365 +1119,6 @@ export function registerDepositRoutes(app: Express) {
         provider_status: String(fresh.provider_status || ""),
         provider_txn_id: String(fresh.provider_txn_id || ""),
         cash_reference: String(fresh.cash_reference || ""),
-        failure_code: String(fresh.failure_code || ""),
-        failure_reason: String(fresh.failure_reason || ""),
-        amount_rwf: Number(fresh.amount_rwf),
-        phone: String(fresh.phone || ""),
-        provider: String(fresh.provider || ""),
-        ussd_code: defaultUssdFor(String(fresh.provider || "")),
-        env: String(fresh.env || ""),
-        card_saved: Boolean(customer),
-        customer,
-      });
-    } catch (err: any) {
-      fail(res, err);
-    }
-  });
-
-  // ---- Public (/join): Pay-before-save self-registration via PawaPay ----
-  // Stores draft in subscription_deposits.pending_card_json (customer_id = NULL)
-  // and ONLY creates the active 1-year customer row once PawaPay verifies COMPLETED.
-  app.post("/api/db/auth/register-paid", async (req, res) => {
-    const ipRl = depositInitIpLimit.check(clientIpOf(req));
-    if (!ipRl.allowed) {
-      res.status(429).json({ error: `Too many registration attempts. Try again in ${ipRl.retryAfterSec}s.` });
-      return;
-    }
-    try {
-      const cfg = await loadPawapayConfig();
-      if (!cfg.depositsConfigured) {
-        res.status(503).json({
-          error: "Online Mobile Money payments are temporarily unavailable. Please try again shortly or register at an office.",
-        });
-        return;
-      }
-
-      const cleanName = String(req.body?.name || "").trim();
-      const cleanPhone = String(req.body?.phone || "").trim();
-      const cleanPin = String(req.body?.activation_pin || "").trim();
-      const cleanReferee = String(req.body?.referee_number || "").trim().toUpperCase();
-
-      if (cleanName.length < 2 || cleanName.length > 120) {
-        res.status(400).json({ error: "Please enter your full name (2–120 characters)." });
-        return;
-      }
-      if (cleanPhone.length < 7 || cleanPhone.length > 30) {
-        res.status(400).json({ error: "Please enter a valid phone number." });
-        return;
-      }
-      if (!/^\d{4}$/.test(cleanPin)) {
-        res.status(400).json({ error: "Choose a 4-digit activation PIN." });
-        return;
-      }
-
-      const rawPayerPhone = normalizeRwandaMsisdn(req.body?.payer_phone || cleanPhone);
-      if (rawPayerPhone.length < 11) {
-        res.status(400).json({
-          error: "Enter a valid Rwandan Mobile Money number (e.g. +25078... or +25072...).",
-        });
-        return;
-      }
-
-      const phoneRl = depositInitPhoneLimit.check(rawPayerPhone);
-      if (!phoneRl.allowed) {
-        res.status(429).json({
-          error: `Too many payment prompts sent to +${rawPayerPhone}. Wait ${Math.ceil(phoneRl.retryAfterSec / 60)} min and retry.`,
-        });
-        return;
-      }
-
-      const amountRwf = cfg.subscriptionFeeRwf;
-      await ensureDepositSchema();
-
-      // Prevent duplicate member card by normalized customer phone.
-      // payer_phone is NOT required to be unique (e.g. family/friend can pay for a member).
-      const [allPhones]: any = await poolQuery("SELECT id, phone, qr_code FROM customers");
-      const dupPhone = (allPhones || []).find((r: Row) => samePhone(String(r.phone || ""), cleanPhone));
-      if (dupPhone) {
-        res.status(409).json({
-          error: "This phone number is already registered. Use your Card ID at the scan terminal.",
-        });
-        return;
-      }
-
-      if (cleanReferee) {
-        if (!/^CUST-\d{3,}$/.test(cleanReferee)) {
-          res.status(400).json({ error: "Referrer code must be a valid CARD ID (e.g. CUST-001)." });
-          return;
-        }
-        const [refRows]: any = await poolQuery(
-          "SELECT id, phone FROM customers WHERE UPPER(qr_code) = ? LIMIT 1",
-          [cleanReferee],
-        );
-        const refCust = refRows?.[0];
-        if (!refCust) {
-          res.status(400).json({ error: `Referrer ${cleanReferee} not found. Check the CARD ID and retry.` });
-          return;
-        }
-        if (samePhone(String(refCust.phone || ""), cleanPhone)) {
-          res.status(400).json({ error: "You cannot refer yourself." });
-          return;
-        }
-      }
-
-      // 1. Validate payer phone & predict provider with PawaPay
-      const predicted = await predictProvider(rawPayerPhone, { forDeposit: true });
-      if (predicted.country !== "RWA") {
-        res.status(400).json({ error: "Only Rwandan (RWF) mobile-money numbers are supported." });
-        return;
-      }
-      const requested = String(req.body?.provider || "").trim().toUpperCase();
-      const provider = /^[A-Z_]+_RWA$/.test(requested) ? requested : predicted.provider;
-      const phoneNumber = predicted.phoneNumber;
-
-      // 2. Verify provider is enabled for DEPOSIT & fee fits provider limits
-      const depositProviders = await getCachedDepositProviders(cfg.env);
-      const cap = depositProviders.find((p) => p.provider === provider);
-      if (depositProviders.length === 0) {
-        res.status(503).json({ error: "Mobile-money deposits are not currently enabled on the merchant account." });
-        return;
-      }
-      if (!cap) {
-        const available = depositProviders.map((p) => p.displayName).join(", ");
-        res.status(400).json({ error: `${provider} is not enabled for deposits. Available: ${available}.` });
-        return;
-      }
-      if (cap.status === "CLOSED") {
-        res.status(503).json({ error: `${cap.displayName} deposits are temporarily unavailable. Please try again shortly.` });
-        return;
-      }
-      if (cap.minAmount !== undefined && amountRwf < cap.minAmount) {
-        res.status(400).json({
-          error: `Configured subscription fee (${amountRwf.toLocaleString()} RWF) is below ${cap.displayName}'s minimum of ${cap.minAmount.toLocaleString()} RWF.`,
-        });
-        return;
-      }
-      if (cap.maxAmount !== undefined && amountRwf > cap.maxAmount) {
-        res.status(400).json({
-          error: `Configured subscription fee (${amountRwf.toLocaleString()} RWF) exceeds ${cap.displayName}'s maximum of ${cap.maxAmount.toLocaleString()} RWF.`,
-        });
-        return;
-      }
-
-      // 3. Persist pending card draft (1-year validity, customer_id = NULL) BEFORE calling PawaPay
-      const oneYear = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
-      const draft: PendingCardDraft = {
-        name: cleanName,
-        email: null,
-        phone: cleanPhone,
-        activation_pin: cleanPin,
-        valid_until: oneYear,
-        customer_type: "other",
-        referee_number: cleanReferee,
-        initiated_by: "self-registration",
-      };
-
-      const depositId = uid("dep");
-      const pawapayId = newPayoutUuid();
-      await poolQuery(
-        `INSERT INTO subscription_deposits
-           (id, customer_id, qr_code, customer_name, amount_rwf, currency,
-            payment_method, cash_reference, initiated_by, phone, provider,
-            pawapay_id, env, status, provider_status, pending_card_json)
-         VALUES (?, NULL, '', ?, ?, 'RWF', 'pawapay', '', 'self-registration', ?, ?, ?, ?, 'processing', 'SUBMITTING', ?)`,
-        [depositId, cleanName, amountRwf, phoneNumber, provider, pawapayId, cfg.env, JSON.stringify(draft)],
-      );
-
-      await audit(
-        "Self-Registration Deposit Initiated",
-        "System",
-        "self-registration",
-        `Requested ${amountRwf} RWF PawaPay/${provider} [${cfg.env}] deposit from +${phoneNumber} before saving online card for ${cleanName} (${cleanPhone}).`,
-      );
-
-      // 4. Send deposit request to PawaPay
-      let outcome: DepositOutcome = "processing";
-      let providerStatus = "ACCEPTED";
-      let failureCode = "";
-      let failureReason = "";
-      let providerTxnId = "";
-      let createdCustomer: Row | null = null;
-      try {
-        const init = await initiateDeposit({
-          depositId: pawapayId,
-          amountRwf,
-          phoneNumber,
-          provider,
-          clientReferenceId: depositId,
-          message: cfg.depositMessage,
-          metadata: [{ source: "self-registration" }],
-        });
-        if (init.outcome === "REJECTED") {
-          const code = String(init.failureCode || "REJECTED").slice(0, 80);
-          const reason = friendlyDepositFailure(code, init.failureMessage).slice(0, 500);
-          await poolQuery(
-            "UPDATE subscription_deposits SET status = 'failed', provider_status = 'REJECTED', failure_code = ?, failure_reason = ?, pending_card_json = NULL WHERE id = ?",
-            [code, reason, depositId],
-          );
-          await audit(
-            "Self-Registration Payment Failed",
-            "System",
-            "self-registration",
-            `PawaPay rejected ${amountRwf} RWF deposit from +${phoneNumber} for ${cleanName}: ${code} — ${init.failureMessage || reason}. Card was NOT saved.`,
-          );
-          res.status(400).json({
-            ok: false,
-            error: reason,
-            failure_code: code,
-            deposit_id: depositId,
-            status: "failed",
-            card_saved: false,
-          });
-          return;
-        }
-        if (init.outcome === "UNKNOWN") {
-          const [rowRes]: any = await poolQuery("SELECT * FROM subscription_deposits WHERE id = ?", [depositId]);
-          const applied = await applyDepositStatus(rowRes[0], await checkDepositStatus(pawapayId));
-          outcome = applied.status;
-          providerStatus = applied.providerStatus;
-          failureCode = applied.failureCode;
-          failureReason = applied.failureReason;
-          providerTxnId = applied.providerTxnId;
-          if (outcome === "failed") {
-            res.status(400).json({
-              ok: false,
-              error: failureReason || "Payment failed. Your card was not created.",
-              failure_code: failureCode || "FAILED",
-              deposit_id: depositId,
-              status: "failed",
-              card_saved: false,
-            });
-            return;
-          }
-          if (outcome === "completed" && applied.customerId) {
-            const [cRows]: any = await poolQuery("SELECT * FROM customers WHERE id = ? LIMIT 1", [applied.customerId]);
-            if (cRows?.[0]) {
-              createdCustomer = { ...sanitizeRow("customers", cRows[0], undefined), has_pin: true };
-            }
-          }
-        } else {
-          await poolQuery(
-            "UPDATE subscription_deposits SET provider_status = 'ACCEPTED' WHERE id = ? AND status = 'processing'",
-            [depositId],
-          );
-        }
-      } catch (err: any) {
-        if (err instanceof PawapayError) {
-          const code = String(err.failureCode || "ERROR").slice(0, 80);
-          await poolQuery(
-            "UPDATE subscription_deposits SET status = 'failed', provider_status = 'ERROR', failure_code = ?, failure_reason = ?, pending_card_json = NULL WHERE id = ?",
-            [code, err.message.slice(0, 500), depositId],
-          );
-          res.status(err.status === 429 ? 429 : 502).json({
-            ok: false,
-            error: err.message,
-            failure_code: code,
-            deposit_id: depositId,
-            status: "failed",
-            card_saved: false,
-          });
-          return;
-        }
-        throw err;
-      }
-
-      const statusToken = signPinToken(depositId, "SELFREG");
-      const ussdCode = cap.ussdCode || defaultUssdFor(provider);
-      res.json({
-        ok: true,
-        deposit_id: depositId,
-        status_token: statusToken,
-        status: outcome,
-        provider_status: providerStatus,
-        provider_txn_id: providerTxnId || undefined,
-        amount_rwf: amountRwf,
-        phone: phoneNumber,
-        provider,
-        provider_name: cap.displayName,
-        ussd_code: ussdCode,
-        env: cfg.env,
-        card_saved: Boolean(createdCustomer),
-        customer: createdCustomer || undefined,
-        message:
-          outcome === "completed" && createdCustomer
-            ? `Payment received! Your 1-year card (${createdCustomer.qr_code}) is now active.`
-            : `Payment request for ${amountRwf.toLocaleString()} RWF sent to +${phoneNumber} (${cap.displayName}). Enter your Mobile Money PIN to issue and activate your 1-year card.`,
-      });
-    } catch (err: any) {
-      fail(res, err);
-    }
-  });
-
-  // ---- Public (/join): Poll pay-before-save self-registration status (signed status_token) ----
-  app.post("/api/db/auth/register-paid/status", async (req, res) => {
-    const rl = depositStatusIpLimit.check(clientIpOf(req));
-    if (!rl.allowed) {
-      res.status(429).json({ error: `Too many status checks. Try again in ${rl.retryAfterSec}s.` });
-      return;
-    }
-    try {
-      const depositId = String(req.body?.deposit_id || req.body?.depositId || "").trim();
-      const statusToken = String(req.body?.status_token || req.body?.statusToken || "").trim();
-      if (!depositId || !statusToken) {
-        res.status(400).json({ error: "deposit_id and status_token are required." });
-        return;
-      }
-      if (!verifyPinToken(statusToken, depositId, "SELFREG")) {
-        res.status(403).json({ error: "Invalid or expired payment status token." });
-        return;
-      }
-
-      await ensureDepositSchema();
-      const [rows]: any = await poolQuery(
-        "SELECT * FROM subscription_deposits WHERE id = ? AND initiated_by = 'self-registration' LIMIT 1",
-        [depositId],
-      );
-      const row = rows?.[0];
-      if (!row) {
-        res.status(404).json({ error: "Payment record not found." });
-        return;
-      }
-
-      if (row.status === "processing" && row.pawapay_id) {
-        const cfg = await loadPawapayConfig();
-        if (hasActivePawapayToken(cfg)) {
-          await applyDepositStatus(row, await checkDepositStatus(String(row.pawapay_id)));
-        }
-      }
-
-      const [freshRows]: any = await poolQuery(
-        `SELECT id, customer_id, qr_code, customer_name, amount_rwf, phone, provider, env,
-                status, provider_status, provider_txn_id, failure_code, failure_reason
-           FROM subscription_deposits
-          WHERE id = ?
-          LIMIT 1`,
-        [depositId],
-      );
-      const fresh = freshRows?.[0];
-      if (!fresh) {
-        res.status(404).json({ error: "Payment record not found." });
-        return;
-      }
-
-      let customer: Row | undefined;
-      if (fresh.status === "completed" && fresh.customer_id) {
-        const [cRows]: any = await poolQuery("SELECT * FROM customers WHERE id = ? LIMIT 1", [fresh.customer_id]);
-        if (cRows?.[0]) {
-          customer = {
-            ...sanitizeRow("customers", cRows[0], undefined),
-            phone: cRows[0].phone,
-            has_pin: true,
-          };
-        }
-      }
-
-      res.json({
-        ok: true,
-        deposit_id: fresh.id,
-        status_token: signPinToken(depositId, "SELFREG"),
-        status: fresh.status,
-        provider_status: String(fresh.provider_status || ""),
-        provider_txn_id: String(fresh.provider_txn_id || ""),
         failure_code: String(fresh.failure_code || ""),
         failure_reason: String(fresh.failure_reason || ""),
         amount_rwf: Number(fresh.amount_rwf),

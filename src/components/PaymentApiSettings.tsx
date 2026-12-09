@@ -581,7 +581,7 @@ export default function PaymentApiSettings() {
                   <span>Card Registration Deposits</span>
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Collect subscription fees via MTN MoMo &amp; Airtel Money PIN prompt on <code className="text-[10px]">/join</code> and auto-activate cards.
+                  Collect card fees via MTN MoMo &amp; Airtel Money PIN prompt when an admin or manager registers a card — auto-creates the card only after payment succeeds.
                 </p>
               </div>
               <button
@@ -764,7 +764,7 @@ export default function PaymentApiSettings() {
                 className="w-full px-3.5 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                Enforced server-side on <code className="text-[10px]">/join</code>. Use ≥ 100 RWF to support both MTN &amp; Airtel Money.
+                Enforced server-side on every admin &amp; manager card registration. Use ≥ 100 RWF to support both MTN &amp; Airtel Money.
               </p>
             </div>
 
@@ -1052,7 +1052,7 @@ export default function PaymentApiSettings() {
               Recent Card Payments &amp; Deposits ({deposits.length})
             </h4>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Includes admin-issued cards (Cash &amp; PawaPay) and <code className="text-[10px]">/join</code> self-registration deposits. Failed PawaPay prompts never save a card.
+              Admin &amp; manager card registration payments (Cash &amp; PawaPay). Cards are created automatically only after PawaPay confirms payment — failed prompts never save a card.
             </p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
@@ -1076,7 +1076,7 @@ export default function PaymentApiSettings() {
 
         {deposits.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-400">
-            No card registration payments yet. Cash and PawaPay payments from QR Cards or <code className="text-[11px]">/join</code> appear here.
+            No card registration payments yet. Cash and PawaPay payments from QR Cards appear here.
           </div>
         ) : (
           <>

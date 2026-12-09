@@ -359,7 +359,8 @@ export default function AdminDashboard({
       ussdCode?: string;
     }[];
   }>({ loaded: false, enabled: false, env: "live", amount_rwf: 1000, providers: [] });
-  const [custPaymentMethod, setCustPaymentMethod] = useState<"cash" | "pawapay">("cash");
+  const [custPaymentMethod, setCustPaymentMethod] = useState<"cash" | "pawapay">("pawapay");
+  const custPaymentMethodEditedRef = useRef(false);
   const [custCashRef, setCustCashRef] = useState("");
   const [custPayerPhone, setCustPayerPhone] = useState("");
   const [custPayerPhoneEdited, setCustPayerPhoneEdited] = useState(false);
@@ -377,6 +378,12 @@ export default function AdminDashboard({
     ussd_code: string;
     env: string;
     message?: string;
+  } | null>(null);
+  const [adminCreatedCard, setAdminCreatedCard] = useState<{
+    customer: Customer;
+    payment_method: "pawapay" | "cash";
+    amount_rwf: number;
+    ref: string;
   } | null>(null);
   const adminDepositPollBusyRef = useRef(false);
 
@@ -813,16 +820,23 @@ export default function AdminDashboard({
   const loadCardDepositConfig = async () => {
     try {
       const apiBase = import.meta.env.VITE_API_URL || "";
-      const res = await fetch(`${apiBase}/api/db/auth/deposit-config`);
+      const headers: Record<string, string> = {};
+      const token = getSupabase().getToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`${apiBase}/api/db/customers/deposit-config`, { headers, cache: "no-store" });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
+        const isEnabled = Boolean(data.enabled);
         setCardDepositConfig({
           loaded: true,
-          enabled: Boolean(data.enabled),
+          enabled: isEnabled,
           env: data.env === "sandbox" ? "sandbox" : "live",
           amount_rwf: Number(data.amount_rwf) > 0 ? Number(data.amount_rwf) : 1000,
           providers: Array.isArray(data.providers) ? data.providers : [],
         });
+        if (!custPaymentMethodEditedRef.current) {
+          setCustPaymentMethod(isEnabled ? "pawapay" : "cash");
+        }
       } else {
         setCardDepositConfig((prev) => ({ ...prev, loaded: true }));
       }
@@ -842,7 +856,7 @@ export default function AdminDashboard({
       if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch(
         `${apiBase}/api/db/customers/register-paid/${encodeURIComponent(depositId)}`,
-        { headers },
+        { headers, cache: "no-store" },
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -854,11 +868,17 @@ export default function AdminDashboard({
       if (data.status === "completed" && data.customer) {
         const cust: Customer = data.customer;
         const paidAmt = Number(data.amount_rwf || cardDepositConfig.amount_rwf);
-        const txnRef = data.provider_txn_id ? ` · Txn ${data.provider_txn_id}` : "";
-        resetCustomerForm();
-        await loadData();
+        const txnRef = data.provider_txn_id ? `Txn ${data.provider_txn_id}` : "";
+        setAdminPendingDeposit(null);
+        setAdminCreatedCard({
+          customer: cust,
+          payment_method: "pawapay",
+          amount_rwf: paidAmt,
+          ref: txnRef,
+        });
+        void loadData();
         flashCardListMsg(
-          `PawaPay payment verified (${paidAmt.toLocaleString()} RWF${txnRef}). Card ${cust.qr_code} saved & active — PIN ${cust.activation_pin || "(not set)"}. Share this PIN with the member; the shop asks for it before applying a discount.`,
+          `PawaPay payment verified (${paidAmt.toLocaleString()} RWF${txnRef ? ` · ${txnRef}` : ""}). Card ${cust.qr_code} automatically created & active — PIN ${cust.activation_pin || "(not set)"}.`,
         );
         return;
       }
@@ -959,7 +979,7 @@ export default function AdminDashboard({
           flashCardListMsg(`Member card details updated successfully!`);
         }
       } else {
-        // New Card Registration — requires payment confirmation (CASH or PawaPay) before saving
+        // New Card Registration — requires payment confirmation (PawaPay or CASH) before saving
         if (custPaymentMethod === "pawapay") {
           if (!cardDepositConfig.enabled) {
             setCustMsg(
@@ -1016,14 +1036,21 @@ export default function AdminDashboard({
         if (data.status === "completed" && data.customer) {
           const customer: Customer = data.customer;
           const paidAmt = Number(data.amount_rwf || cardDepositConfig.amount_rwf);
-          const methodLabel =
-            data.payment_method === "cash"
-              ? `CASH (${paidAmt.toLocaleString()} RWF${data.cash_reference ? ` · Ref ${data.cash_reference}` : ""})`
-              : `PawaPay (${paidAmt.toLocaleString()} RWF${data.provider_txn_id ? ` · Txn ${data.provider_txn_id}` : ""})`;
-          resetCustomerForm();
-          await loadData();
+          const method = data.payment_method === "cash" ? "cash" : "pawapay";
+          const refStr =
+            method === "cash"
+              ? data.cash_reference ? `Ref ${data.cash_reference}` : ""
+              : data.provider_txn_id ? `Txn ${data.provider_txn_id}` : "";
+          setAdminPendingDeposit(null);
+          setAdminCreatedCard({
+            customer,
+            payment_method: method,
+            amount_rwf: paidAmt,
+            ref: refStr,
+          });
+          void loadData();
           flashCardListMsg(
-            `Payment confirmed via ${methodLabel}! Card ${customer.qr_code} saved & active — PIN ${customer.activation_pin || "(not set)"}. Share this PIN with the member; the shop asks for it before applying a discount.`,
+            `Payment confirmed via ${method === "cash" ? "CASH" : "PawaPay"} (${paidAmt.toLocaleString()} RWF${refStr ? ` · ${refStr}` : ""})! Card ${customer.qr_code} created & active — PIN ${customer.activation_pin || "(not set)"}.`,
           );
           return;
         }
@@ -1072,12 +1099,14 @@ export default function AdminDashboard({
     );
     setCustValidTime("");
     setCustReferee("");
-    setCustPaymentMethod("cash");
+    custPaymentMethodEditedRef.current = false;
+    setCustPaymentMethod(!cardDepositConfig.loaded || cardDepositConfig.enabled ? "pawapay" : "cash");
     setCustCashRef("");
     setCustPayerPhone("");
     setCustPayerPhoneEdited(false);
     setCustProvider("");
     setAdminPendingDeposit(null);
+    setAdminCreatedCard(null);
     setCustSubmitting(false);
     setCustCheckingStatus(false);
     setCustMsg("");
@@ -2060,9 +2089,32 @@ export default function AdminDashboard({
     audits: "/logs",
   };
 
-  // Sidebar UI state: collapse/expand (desktop icon rail) + mobile drawer
+  // Sidebar UI state: collapse/expand (desktop icon rail) + mobile More pop-up
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+
+  // Close mobile More pop-up on Escape
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [moreMenuOpen]);
+
+  // All pages not shown in the 4 primary mobile bottom-bar buttons
+  const tabHints: Record<string, string> = {
+    reports: "Sales ledger & PDF",
+    customization: "Logos, colors & copy",
+    payments: "PawaPay & card fees",
+    admins: "Staff roles & access",
+    audits: "System activity log",
+  };
+  const moreMenuTabs = tabs
+    .filter((t) => !["analytics", "shops", "qrs", "referrers"].includes(t.id))
+    .map((t) => ({ ...t, hint: tabHints[t.id] || "Open page" }));
+
   // Settings submenu (Branding, Payment API, Admins, Audit Logs) — open by
   // default when landing directly on one of its pages.
   const [settingsOpen, setSettingsOpen] = useState(
@@ -2074,7 +2126,10 @@ export default function AdminDashboard({
   const [shopModalOpen, setShopModalOpen] = useState(false);
   const [cardModalOpen, setCardModalOpen] = useState(false);
 
-  // Load live server card fee & PawaPay deposit status when opening QR Cards / Register New Card
+  // Preload live server card fee & PawaPay deposit status on mount and when opening QR Cards / Register New Card
+  useEffect(() => {
+    void loadCardDepositConfig();
+  }, []);
   useEffect(() => {
     if (activeTab === "qrs" || (cardModalOpen && !isEditingCustomer)) {
       void loadCardDepositConfig();
@@ -2118,19 +2173,16 @@ export default function AdminDashboard({
     setCardListMsg(msg);
     setTimeout(() => setCardListMsg(""), 5000);
   };
-  // Bulk QR repair + common self-registration QR (posted at counters)
+  // Bulk QR repair for partner shops
   const [shopQrFixMsg, setShopQrFixMsg] = useState("");
   const [fixingShopQrs, setFixingShopQrs] = useState(false);
-  const [joinQrOpen, setJoinQrOpen] = useState(false);
-  const [joinCopied, setJoinCopied] = useState(false);
-  const [joinMsg, setJoinMsg] = useState("");
 
   // 2-second live refresh. Only the active tab's datasets are polled; the
   // loop pauses while a modal / QR dialog is open or the tab is hidden.
   const adminLive = useLiveRefresh(refreshLive, {
     intervalMs: 2000,
     enabled: activeTab !== "customization" && activeTab !== "payments",
-    pause: shopModalOpen || cardModalOpen || !!qrModalShop || joinQrOpen,
+    pause: shopModalOpen || cardModalOpen || !!qrModalShop,
   });
 
   // Give every shop missing a guest-scan QR a valid unique one.
@@ -2154,31 +2206,6 @@ export default function AdminDashboard({
     }
   };
 
-  const joinUrl =
-    typeof window !== "undefined"
-      ? `${window.location.origin}/join`
-      : "";
-
-  const handleDownloadJoinQR = () => {
-    const canvas = document.getElementById("join-qr-canvas") as HTMLCanvasElement | null;
-    if (!canvas) return;
-    const link = document.createElement("a");
-    link.href = canvas.toDataURL("image/png");
-    link.download = "mi-advantage-join-qr.png";
-    link.click();
-  };
-
-  const handleCopyJoinLink = async () => {
-    setJoinMsg("");
-    try {
-      await navigator.clipboard.writeText(joinUrl);
-      setJoinCopied(true);
-      setTimeout(() => setJoinCopied(false), 2500);
-    } catch {
-      setJoinMsg("Copy failed — copy the link shown above.");
-    }
-  };
-
   const handleTabClick = (tabId: string) => {
     const route = tabRoutes[tabId] || "/dashboard";
     navigate(route);
@@ -2186,7 +2213,7 @@ export default function AdminDashboard({
     if (settingsTabIds.includes(tabId)) {
       setSettingsOpen(true);
     }
-    setMobileNavOpen(false);
+    setMoreMenuOpen(false);
   };
 
   const settingsActive = settingsTabIds.includes(activeTab);
@@ -2291,16 +2318,8 @@ export default function AdminDashboard({
       className="min-h-screen bg-slate-50/60 dark:bg-slate-950 text-slate-800 dark:text-slate-100 lg:flex pb-20 lg:pb-0"
       id="admin-dashboard-root"
     >
-      {/* MOBILE TOP BAR */}
+      {/* MOBILE TOP BAR (clean header — navigation lives in bottom bar + interactive More pop-up) */}
       <div className="lg:hidden sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-2.5 px-3.5 py-2.5">
-        <button
-          onClick={() => setMobileNavOpen(true)}
-          className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 rounded-xl text-slate-700 dark:text-slate-200 cursor-pointer transition-all"
-          title="Open menu"
-          aria-label="Open navigation menu"
-        >
-          <Menu className="w-5 h-5" />
-        </button>
         {customization?.logo_url ? (
           <img src={customization.logo_url} alt="Company Logo" className="h-8 w-auto object-contain shrink-0" />
         ) : (
@@ -2317,42 +2336,6 @@ export default function AdminDashboard({
         <LiveBadge live={adminLive} compact />
         <ThemeToggle variant="sidebar" />
       </div>
-
-      {/* MOBILE DRAWER */}
-      {mobileNavOpen && (
-        <div className="lg:hidden fixed inset-0 z-50">
-          <div className="absolute inset-0 bg-slate-900/55 backdrop-blur-[2px] mi-fade-in" onClick={() => setMobileNavOpen(false)} />
-          <div className="absolute left-0 top-0 bottom-0 w-72 max-w-[85vw] bg-white dark:bg-slate-900 shadow-2xl flex flex-col mi-drawer-left">
-            <div className="flex items-center gap-3 p-4 border-b border-slate-100 dark:border-slate-800">
-              <BrandMonogram brand={cardBrand} className="w-10 h-10 rounded-xl text-sm shrink-0" />
-              <div className="flex-1 min-w-0">
-                <h1 className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">{customization?.title || "Mi Advantage"}</h1>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">{roleLabel}</p>
-              </div>
-              <button
-                onClick={() => setMobileNavOpen(false)}
-                className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 rounded-xl text-slate-600 dark:text-slate-300 cursor-pointer transition-all"
-                title="Close menu"
-                aria-label="Close navigation menu"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <nav className="flex-1 overflow-y-auto p-3 space-y-1.5">
-              {renderNavItems(false)}
-            </nav>
-            <div className="p-3 border-t border-slate-100 dark:border-slate-800 pb-safe">
-              <button
-                onClick={onLogout}
-                className="w-full px-3 py-2.5 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 active:scale-[0.98] text-red-600 dark:text-red-400 rounded-xl text-xs font-semibold border border-red-200 dark:border-red-900 cursor-pointer flex items-center justify-center gap-2 transition-all"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>Logout</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* SIDE NAV BAR — collapsible, full viewport height, scrollable nav */}
       <aside className={`hidden lg:flex lg:sticky lg:top-0 lg:h-screen lg:shrink-0 bg-white dark:bg-slate-900 lg:border-r border-slate-200 dark:border-slate-800 shadow-sm flex-col transition-all duration-300 ${sidebarCollapsed ? "lg:w-20" : "lg:w-64"}`}>
@@ -2696,14 +2679,6 @@ export default function AdminDashboard({
                     title="Give every shop missing a QR a valid guest-scan code"
                   >
                     {fixingShopQrs ? "Checking..." : "Ensure shop QRs"}
-                  </button>
-                  <button
-                    onClick={() => setJoinQrOpen(true)}
-                    className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-[11px] font-bold uppercase tracking-wider cursor-pointer inline-flex items-center gap-1.5"
-                    title="Common QR to post at counters for customer self-registration"
-                  >
-                    <QrCode className="w-3.5 h-3.5" />
-                    <span>Self-Registration QR</span>
                   </button>
                 </div>
               </div>
@@ -3105,13 +3080,91 @@ export default function AdminDashboard({
                 <span>
                   {isEditingCustomer
                     ? "Update Member Card"
-                    : adminPendingDeposit?.status === "processing"
-                      ? "Confirm Card Payment"
-                      : "Issue Member QR Card"}
+                    : adminCreatedCard
+                      ? "Card Created Automatically"
+                      : adminPendingDeposit?.status === "processing"
+                        ? "Confirm Card Payment"
+                        : "Issue Member QR Card"}
                 </span>
               </h3>
 
-              {!isEditingCustomer && adminPendingDeposit?.status === "processing" ? (
+              {!isEditingCustomer && adminCreatedCard ? (
+                <div className="mt-4 space-y-4" id="admin-card-created-success">
+                  <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 p-5 text-center space-y-2.5">
+                    <div className="w-12 h-12 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
+                      <CheckCircle2 className="w-7 h-7" />
+                    </div>
+                    <p className="text-sm font-bold text-slate-900 dark:text-white">
+                      Payment Confirmed — Card Created!
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      {adminCreatedCard.payment_method === "pawapay"
+                        ? `PawaPay verified ${adminCreatedCard.amount_rwf.toLocaleString()} RWF`
+                        : `Confirmed ${adminCreatedCard.amount_rwf.toLocaleString()} RWF cash payment`}
+                      {adminCreatedCard.ref ? ` (${adminCreatedCard.ref})` : ""}. The member card is now active.
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-4 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">Card ID</span>
+                      <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                        {adminCreatedCard.customer.qr_code}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">Member</span>
+                      <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                        {adminCreatedCard.customer.name}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">Phone</span>
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        {adminCreatedCard.customer.phone}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">4-Digit Card PIN</span>
+                      <span className="font-mono text-sm font-black tracking-widest px-2.5 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300">
+                        {adminCreatedCard.customer.activation_pin || "—"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">Valid Until</span>
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        {adminCreatedCard.customer.valid_until || "1 Year"}
+                      </span>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center">
+                    Share the 4-digit PIN with the member — partner shops ask for it before applying discounts.
+                  </p>
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const created = adminCreatedCard.customer;
+                        resetCustomerForm();
+                        setSelectedCardCustomer(created);
+                      }}
+                      className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Download Card</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetCustomerForm}
+                      className="py-2.5 px-4 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              ) : !isEditingCustomer && adminPendingDeposit?.status === "processing" ? (
                 <div className="mt-4 space-y-4" id="admin-pawapay-waiting">
                   <div className="rounded-2xl border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/40 p-5 text-center space-y-3">
                     <div className="flex justify-center">
@@ -3359,8 +3412,12 @@ export default function AdminDashboard({
                       <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
                         Required Card Payment
                       </span>
-                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                        Fee: {cardDepositConfig.amount_rwf.toLocaleString()} RWF
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 inline-flex items-center gap-1">
+                        {cardDepositConfig.loaded ? (
+                          <>Fee: {cardDepositConfig.amount_rwf.toLocaleString()} RWF</>
+                        ) : (
+                          <CircularLoader inline size="xs" tone="emerald" label="Loading fee…" />
+                        )}
                       </span>
                     </div>
 
@@ -3368,32 +3425,7 @@ export default function AdminDashboard({
                       <button
                         type="button"
                         onClick={() => {
-                          setCustPaymentMethod("cash");
-                          setCustMsg("");
-                        }}
-                        className={`text-left p-3 rounded-xl border transition-all cursor-pointer ${
-                          custPaymentMethod === "cash"
-                            ? "border-emerald-600 bg-white dark:bg-slate-900 ring-2 ring-emerald-500/20 shadow-xs"
-                            : "border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-slate-900/40 hover:bg-white dark:hover:bg-slate-900"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
-                            <Banknote className={`w-4 h-4 shrink-0 ${custPaymentMethod === "cash" ? "text-emerald-600" : "text-slate-400"}`} />
-                            CASH
-                          </span>
-                          {custPaymentMethod === "cash" && (
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                          )}
-                        </div>
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
-                          Cash received at desk
-                        </p>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
+                          custPaymentMethodEditedRef.current = true;
                           setCustPaymentMethod("pawapay");
                           setCustMsg("");
                         }}
@@ -3418,6 +3450,33 @@ export default function AdminDashboard({
                         </div>
                         <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
                           MTN MoMo / Airtel Money
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          custPaymentMethodEditedRef.current = true;
+                          setCustPaymentMethod("cash");
+                          setCustMsg("");
+                        }}
+                        className={`text-left p-3 rounded-xl border transition-all cursor-pointer ${
+                          custPaymentMethod === "cash"
+                            ? "border-emerald-600 bg-white dark:bg-slate-900 ring-2 ring-emerald-500/20 shadow-xs"
+                            : "border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-slate-900/40 hover:bg-white dark:hover:bg-slate-900"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+                            <Banknote className={`w-4 h-4 shrink-0 ${custPaymentMethod === "cash" ? "text-emerald-600" : "text-slate-400"}`} />
+                            CASH
+                          </span>
+                          {custPaymentMethod === "cash" && (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          )}
+                        </div>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
+                          Cash received at desk
                         </p>
                       </button>
                     </div>
@@ -5207,60 +5266,6 @@ export default function AdminDashboard({
           </div>
         )}
 
-        {/* COMMON SELF-REGISTRATION QR MODAL — print & post at counters */}
-        {joinQrOpen && (
-          <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-            <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full max-h-[90vh] overflow-y-auto shadow-2xl p-6 space-y-4 text-center">
-              <div className="w-12 h-12 rounded-xl bg-slate-900 text-white flex items-center justify-center mx-auto">
-                <QrCode className="w-6 h-6" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">Customer Self-Registration QR</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  One common code for all counters. Shoppers scan it to open the card-issuing
-                  page (partner carousel + registration form) — no login, no email needed.
-                </p>
-              </div>
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 inline-block mx-auto">
-                <QRCodeCanvas
-                  id="join-qr-canvas"
-                  value={joinUrl}
-                  size={200}
-                  level="M"
-                  includeMargin
-                />
-              </div>
-              <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 break-all">
-                {joinUrl}
-              </div>
-              <div className="flex gap-2">
-                <button
-                  onClick={handleDownloadJoinQR}
-                  className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer flex items-center justify-center gap-1.5"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Download PNG</span>
-                </button>
-                <button
-                  onClick={handleCopyJoinLink}
-                  className="flex-1 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer"
-                >
-                  {joinCopied ? "Copied!" : "Copy Link"}
-                </button>
-              </div>
-              {joinMsg && (
-                <div className="bg-red-50 dark:bg-red-950/50 border border-red-100 dark:border-red-900 text-red-600 dark:text-red-400 p-3 rounded-xl text-xs">{joinMsg}</div>
-              )}
-              <button
-                onClick={() => { setJoinQrOpen(false); setJoinMsg(""); }}
-                className="text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 text-xs font-semibold cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* PDF PREVIEW MODAL */}
         {pdfPreviewUrl && (
           <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
@@ -5280,11 +5285,138 @@ export default function AdminDashboard({
         </div>
       </div>
 
-      {/* STICKY MOBILE BOTTOM NAVIGATION */}
+      {/* INTERACTIVE MOBILE "MORE" POP-UP MENU (all pages not in bottom bar + Logout) */}
+      {moreMenuOpen && (
+        <div
+          id="admin-mobile-more-popup"
+          role="dialog"
+          aria-modal="true"
+          aria-label="More pages and settings"
+          className="lg:hidden fixed inset-0 z-40 flex items-end justify-center"
+        >
+          <div
+            className="absolute inset-0 bg-slate-950/60 backdrop-blur-[3px] mi-fade-in"
+            onClick={() => setMoreMenuOpen(false)}
+          />
+          <div className="relative z-10 w-full max-w-md mx-2.5 mb-[4.75rem] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl overflow-hidden mi-sheet-up">
+            {/* Drag handle + header */}
+            <div className="pt-2.5 px-4 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="w-10 h-1 rounded-full bg-slate-200 dark:bg-slate-700 mx-auto mb-3" />
+              <div className="flex items-center gap-3">
+                {customization?.logo_url ? (
+                  <img
+                    src={customization.logo_url}
+                    alt="Company Logo"
+                    className="h-9 w-9 rounded-xl object-contain bg-slate-50 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700 shrink-0"
+                  />
+                ) : (
+                  <BrandMonogram brand={cardBrand} className="w-9 h-9 rounded-xl text-xs shrink-0" />
+                )}
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                      {customization?.title || "Mi Advantage"}
+                    </p>
+                    <span className="shrink-0 px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                      {roleLabel}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    {db.currentUser?.email || "Signed in"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMoreMenuOpen(false)}
+                  aria-label="Close more menu"
+                  className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 active:scale-95 transition-all cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Interactive tile list for all pages not shown on bottom bar */}
+            <div className="p-3.5 max-h-[60vh] overflow-y-auto space-y-3">
+              <div>
+                <p className="px-1 mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                  Reports &amp; Settings
+                </p>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {moreMenuTabs.map((tab) => {
+                    const Icon = tab.icon;
+                    const isActive = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => handleTabClick(tab.id)}
+                        className={`mi-touch-card text-left p-3 rounded-2xl border transition-all active:scale-[0.97] cursor-pointer flex flex-col gap-2 ${
+                          isActive
+                            ? "bg-emerald-600 border-emerald-600 text-white shadow-md shadow-emerald-600/20"
+                            : "bg-slate-50/80 dark:bg-slate-950/60 border-slate-200/80 dark:border-slate-800 text-slate-800 dark:text-slate-100 hover:border-emerald-300 dark:hover:border-emerald-700"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                              isActive
+                                ? "bg-white/20 text-white"
+                                : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-emerald-600 dark:text-emerald-400 shadow-2xs"
+                            }`}
+                          >
+                            <Icon className="w-4 h-4" />
+                          </span>
+                          {isActive ? (
+                            <span className="px-1.5 py-0.5 rounded-full bg-white/20 text-white text-[9px] font-bold uppercase tracking-wider">
+                              Active
+                            </span>
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <span className="block text-xs font-bold leading-tight truncate">
+                            {tab.label}
+                          </span>
+                          <span
+                            className={`block text-[10px] leading-snug mt-0.5 truncate ${
+                              isActive ? "text-emerald-50" : "text-slate-500 dark:text-slate-400"
+                            }`}
+                          >
+                            {tab.hint}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Logout action */}
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onLogout?.();
+                  }}
+                  className="w-full py-2.5 px-4 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 active:scale-[0.98] text-red-600 dark:text-red-400 rounded-2xl text-xs font-bold uppercase tracking-wider border border-red-200 dark:border-red-900 cursor-pointer flex items-center justify-center gap-2 transition-all"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Logout</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* STICKY MOBILE BOTTOM NAVIGATION (all pages via 4 tabs + interactive More pop-up) */}
       <nav
         id="admin-mobile-bottom-nav"
         aria-label="Admin mobile navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_16px_rgba(15,23,42,0.06)] pb-safe"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_16px_rgba(15,23,42,0.06)] pb-safe"
       >
         <div className="grid grid-cols-5 items-center h-16 px-1">
           {[
@@ -5299,13 +5431,13 @@ export default function AdminDashboard({
             { id: "referrers" as const, label: "Referrals", icon: Users, badge: 0 },
           ].map((item) => {
             const Icon = item.icon;
-            const isActive = activeTab === item.id;
+            const isActive = !moreMenuOpen && activeTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => {
-                  setMobileNavOpen(false);
+                  setMoreMenuOpen(false);
                   handleTabClick(item.id);
                 }}
                 aria-current={isActive ? "page" : undefined}
@@ -5335,26 +5467,31 @@ export default function AdminDashboard({
           })}
           <button
             type="button"
-            onClick={() => setMobileNavOpen(true)}
-            aria-label="Open more navigation tabs"
-            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl transition-all active:scale-95 cursor-pointer ${
-              !["analytics", "shops", "qrs", "referrers"].includes(activeTab)
+            onClick={() => setMoreMenuOpen((v) => !v)}
+            aria-expanded={moreMenuOpen}
+            aria-controls="admin-mobile-more-popup"
+            aria-label={moreMenuOpen ? "Close more menu" : "Open more menu"}
+            className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl transition-all active:scale-95 cursor-pointer ${
+              moreMenuOpen || !["analytics", "shops", "qrs", "referrers"].includes(activeTab)
                 ? "text-emerald-600 dark:text-emerald-400"
                 : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
             }`}
           >
             <span
-              className={`inline-flex items-center justify-center w-9 h-7 rounded-full transition-colors ${
-                !["analytics", "shops", "qrs", "referrers"].includes(activeTab)
+              className={`relative inline-flex items-center justify-center w-9 h-7 rounded-full transition-colors ${
+                moreMenuOpen || !["analytics", "shops", "qrs", "referrers"].includes(activeTab)
                   ? "bg-emerald-50 dark:bg-emerald-950/70"
                   : ""
               }`}
             >
-              <Menu className="w-4 h-4" />
+              {moreMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+              {!moreMenuOpen && !["analytics", "shops", "qrs", "referrers"].includes(activeTab) && (
+                <span className="absolute top-0.5 right-1 w-2 h-2 rounded-full bg-emerald-500" />
+              )}
             </span>
             <span
               className={`text-[10px] leading-tight ${
-                !["analytics", "shops", "qrs", "referrers"].includes(activeTab)
+                moreMenuOpen || !["analytics", "shops", "qrs", "referrers"].includes(activeTab)
                   ? "font-bold"
                   : "font-semibold"
               }`}

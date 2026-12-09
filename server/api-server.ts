@@ -249,16 +249,9 @@ const PUBLIC_POST_PATHS = new Set([
   "/api/db/auth/resend-verification",
   "/api/db/auth/request-reset",
   "/api/db/auth/reset-password",
-  "/api/db/auth/register-customer",
-  "/api/db/auth/activate-subscription",
   "/api/db/auth/referrals",
   "/api/db/auth/verify-card-pin",
   "/api/db/auth/guest-sale",
-  "/api/db/auth/predict-deposit-provider",
-  "/api/db/auth/initiate-deposit",
-  "/api/db/auth/deposit-status",
-  "/api/db/auth/register-paid",
-  "/api/db/auth/register-paid/status",
   "/api/pawapay/callback", // self-verifies by re-fetching status from PawaPay (deposits & payouts)
 ]);
 
@@ -287,9 +280,6 @@ function authMiddleware(req: express.Request, res: express.Response, next: expre
   }
   // /api/db/test returns { ok } publicly and detailed DB diagnostics only for admins
   if (req.method === "GET" && req.path === "/api/db/test") { next(); return; }
-
-  // Public sanitized deposit fee & provider availability for /join card registration
-  if (req.method === "GET" && req.path === "/api/db/auth/deposit-config") { next(); return; }
 
   // Explicitly public auth & guest-flow POST routes (NOT /api/db/auth/validate or /change-password!)
   if (req.method === "POST" && PUBLIC_POST_PATHS.has(req.path)) { next(); return; }
@@ -902,81 +892,6 @@ app.post("/api/db/auth/reset-password", async (req, res) => {
   } catch (err: any) { safeInternalError(res, err, "reset-password"); }
 });
 
-// --- Public: Customer self-registration ---
-// Pay-before-save enforced: unpaid cards are no longer created on /join.
-// Call POST /api/db/auth/register-paid so the card is only created once PawaPay
-// verifies COMPLETED.
-app.post("/api/db/auth/register-customer", async (req, res) => {
-  const rl = authRateLimit.check(clientIpOf(req));
-  if (!rl.allowed) {
-    res.status(429).json({ error: `Too many registration attempts. Try again in ${rl.retryAfterSec}s.` });
-    return;
-  }
-  res.status(400).json({
-    error: "Card registration requires Mobile Money (PawaPay) payment before saving. Complete payment on /join.",
-  });
-});
-
-// --- Public: Subscription payment claim submission ---
-// Security fix (#2): Submitting an unverified mobile-money transaction code
-// records a pending payment claim (`subscription_status = 'pending_verification'`)
-// instead of automatically activating the card & minting referral credits.
-// An administrator or manager confirms the payment under Referrers -> Confirm 1st payment.
-app.post("/api/db/auth/activate-subscription", async (req, res) => {
-  const rl = authRateLimit.check(clientIpOf(req));
-  if (!rl.allowed) {
-    res.status(429).json({ error: `Too many payment submissions. Try again in ${rl.retryAfterSec}s.` });
-    return;
-  }
-
-  try {
-    const { customerId, provider, senderPhone, txCode } = req.body || {};
-    const cleanTx = String(txCode || "").trim().slice(0, 80);
-    const cleanSender = String(senderPhone || "").trim().slice(0, 30);
-    if (!customerId || !provider || !cleanSender || !cleanTx) {
-      res.status(400).json({ error: "Payment provider, sender phone, and transaction code are required." }); return;
-    }
-    const allowedProviders = ["MTN MoMo", "Airtel Money"];
-    if (!allowedProviders.includes(String(provider))) {
-      res.status(400).json({ error: "Unsupported payment provider." }); return;
-    }
-    const { data: cust, error: custErr } = await getDb()
-      .from("customers").select("*").eq("id", customerId).maybeSingle();
-    if (custErr) throw custErr;
-    if (!cust) { res.status(404).json({ error: "Card record not found." }); return; }
-    if (cust.subscription_status === "paid" && cust.card_status === "active") {
-      res.json({ customer: sanitizeRows("customers", cust, undefined), pending_verification: false });
-      return;
-    }
-
-    const { error: updErr } = await getDb()
-      .from("customers")
-      .update({ subscription_status: "pending_verification" })
-      .eq("id", customerId);
-    if (updErr) throw updErr;
-
-    try {
-      await getDb().from("audit_logs").insert({
-        id: uid("log"),
-        action: "Subscription Payment Submitted",
-        user_role: "System",
-        user_email: "self-registration",
-        customer_id: customerId,
-        details: `Payment claim for ${cust.qr_code} (${cust.name}): ${provider}, sender ${cleanSender}, Tx ${cleanTx}. Awaiting admin/manager confirmation.`,
-      });
-    } catch { /* audit is best-effort */ }
-
-    const { data: updated, error: updatedErr } = await getDb()
-      .from("customers").select("*").eq("id", customerId).maybeSingle();
-    if (updatedErr) throw updatedErr;
-    res.json({
-      customer: updated ? sanitizeRows("customers", updated, undefined) : null,
-      pending_verification: true,
-      message: "Payment reference submitted. An administrator or manager will verify your transaction and activate your 1-year card shortly.",
-    });
-  } catch (err: any) { safeInternalError(res, err, "activate-subscription"); }
-});
-
 // --- Public/Shop: Server-side card PIN verification (with rate limit + per-card lockout) ---
 app.post("/api/db/auth/verify-card-pin", async (req, res) => {
   const rl = cardPinIpLimit.check(clientIpOf(req));
@@ -1221,6 +1136,12 @@ app.post("/api/db/:table/upsert", async (req, res) => {
   if (!validateTable(table)) { res.status(400).json({ error: "Invalid table" }); return; }
   if (!canAccessTable(req.session, table, "bulk")) {
     res.status(403).json({ error: "Insufficient permissions." }); return;
+  }
+  if (table === "customers") {
+    res.status(400).json({
+      error: "New cards require payment confirmation (PawaPay or CASH). Use the paid card registration flow.",
+    });
+    return;
   }
   const body = req.body;
   const rows = Array.isArray(body) ? body : [body];

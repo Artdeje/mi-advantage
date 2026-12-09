@@ -119,55 +119,6 @@ class ApiClient {
     }
   }
 
-  // --- Public self-registration (no login, no email) ---
-  // Server computes the next sequential CUST-### code atomically.
-  async registerCustomer(payload: {
-    name: string;
-    phone: string;
-    customer_type?: string;
-    student_id?: string;
-    university?: string;
-    referee_number?: string;
-  }) {
-    const res = await fetch(`${this.baseUrl}/api/db/auth/register-customer`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) return { data: null as any, error: { message: body.error || "Registration failed" } };
-    return { data: body.customer as any, error: null };
-  }
-
-  // --- Public subscription payment submission (recorded as pending verification) ---
-  async activateSubscription(payload: {
-    customerId: string;
-    provider: string;
-    senderPhone: string;
-    txCode: string;
-  }) {
-    const res = await fetch(`${this.baseUrl}/api/db/auth/activate-subscription`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      return {
-        data: null as any,
-        pendingVerification: false,
-        message: null as string | null,
-        error: { message: body.error || "Payment submission failed" },
-      };
-    }
-    return {
-      data: body.customer as any,
-      pendingVerification: Boolean(body.pending_verification),
-      message: (body.message as string) || null,
-      error: null,
-    };
-  }
-
   // --- Public shop self-registration (server hashes password & emails OTP) ---
   async registerShop(payload: {
     shop_name: string;

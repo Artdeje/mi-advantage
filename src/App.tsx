@@ -12,11 +12,10 @@ import CircularLoader from "./components/CircularLoader";
 import { applyTheme, getInitialTheme } from "./lib/theme";
 
 // Heavy routes load on demand: the dashboards pull in charting (recharts) and
-// the self-registration page pulls in the PDF toolkit (jsPDF). Keeping them out
-// of the entry chunk makes the landing/scan pages much lighter on mobile.
+// the PDF toolkit (jsPDF). Keeping them out of the entry chunk makes the
+// landing/scan pages much lighter on mobile.
 const AdminDashboard = React.lazy(() => import("./components/AdminDashboard"));
 const ShopDashboard = React.lazy(() => import("./components/ShopDashboard"));
-const SelfRegistrationPage = React.lazy(() => import("./components/SelfRegistrationPage"));
 
 // Legacy cards and counter QRs still encode HashRouter URLs
 // (e.g. https://…/#/scan?card=CUST-001). Rewrite them to clean BrowserRouter
@@ -51,7 +50,6 @@ function AuthRedirect() {
 const PUBLIC_PATHS = new Set([
   "/",
   "/scan",
-  "/join",
   "/login",
   "/register",
   "/register-shop",
@@ -117,8 +115,8 @@ function AppContent() {
     navigate("/login");
   };
 
-  // Render public pages immediately — no session gate. This keeps /scan,
-  // /join and the shop QR login usable even on a cold production start.
+  // Render public pages immediately — no session gate. This keeps /scan
+  // and the shop QR login usable even on a cold production start.
   // Camera apps and chat previews sometimes add a trailing slash or open
   // /index.html; normalize those so a scanned card still hits the public page
   // instead of falling through to the auth redirect.
@@ -131,7 +129,6 @@ function AppContent() {
       <Routes>
         <Route path="/" element={<WelcomePage />} />
         <Route path="/scan" element={<CustomerPortal />} />
-        <Route path="/join" element={<SelfRegistrationPage />} />
         <Route
           path="/login"
           element={
@@ -166,7 +163,6 @@ function AppContent() {
       <Routes>
         <Route path="/" element={<WelcomePage />} />
         <Route path="/scan" element={<CustomerPortal />} />
-        <Route path="/join" element={<SelfRegistrationPage />} />
         <Route path="/login" element={<LoginPage onLoginSuccess={handleLoginSuccess} />} />
         <Route path="/register" element={<RegisterPage onRegistered={() => navigate("/login")} />} />
         <Route path="/register-shop" element={<ShopRegistrationPage onRegistered={() => navigate("/login")} />} />
@@ -180,7 +176,6 @@ function AppContent() {
       <Routes>
         <Route path="/dashboard" element={<ShopDashboard shopUser={currentUser} onLogout={handleLogout} />} />
         <Route path="/scan" element={<CustomerPortal />} />
-        <Route path="/join" element={<SelfRegistrationPage />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
     );
@@ -198,7 +193,6 @@ function AppContent() {
       <Route path="/payments" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
       <Route path="/logs" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
       <Route path="/scan" element={<CustomerPortal />} />
-      <Route path="/join" element={<SelfRegistrationPage />} />
       <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>
   );

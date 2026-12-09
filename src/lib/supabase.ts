@@ -1180,49 +1180,6 @@ export class SupabaseDatabaseService {
     return { customer: newCust, error: null };
   }
 
-  // Public self-registration from the /join page: no login, no email.
-  // The server issues the next sequential CUST-001+ card ID, a 14-day online
-  // card (valid_until), and an unpaid subscription (discounts blocked until
-  // payment). Referrer codes are validated server-side.
-  async selfRegisterCustomer(input: {
-    name: string;
-    phone: string;
-    customer_type?: string;
-    student_id?: string;
-    university?: string;
-    referee_number?: string;
-    activation_pin?: string;
-  }): Promise<{ customer: Customer | null; error: string | null }> {
-    try {
-      const { data, error } = await getSupabase().registerCustomer(input);
-      if (error) return { customer: null, error: error.message };
-      return { customer: data as Customer, error: null };
-    } catch (e: any) {
-      return { customer: null, error: e?.message || "Registration failed" };
-    }
-  }
-
-  // Public subscription payment submission (recorded as pending admin/manager confirmation).
-  async activateCustomerSubscription(input: {
-    customerId: string;
-    provider: string;
-    senderPhone: string;
-    txCode: string;
-  }): Promise<{
-    customer: Customer | null;
-    pendingVerification?: boolean;
-    message?: string | null;
-    error: string | null;
-  }> {
-    try {
-      const { data, pendingVerification, message, error } = await getSupabase().activateSubscription(input);
-      if (error) return { customer: null, error: error.message };
-      return { customer: data as Customer, pendingVerification, message, error: null };
-    } catch (e: any) {
-      return { customer: null, error: e?.message || "Payment submission failed" };
-    }
-  }
-
   // Server-side card PIN verification (never compares PINs in the browser).
   async verifyCardPin(
     qrCode: string,
