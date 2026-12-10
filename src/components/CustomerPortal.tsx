@@ -94,6 +94,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
   const [pendingPinCustomer, setPendingPinCustomer] = useState<Customer | null>(null);
   const [enteredPin, setEnteredPin] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
+  const [pinVerifying, setPinVerifying] = useState(false);
   // Why the PIN prompt is open: a shop scan unlocks the discount form, while
   // (legacy) guest scans only unlock the partner directory.
   const [pinPurpose, setPinPurpose] = useState<'guest' | 'shop'>('guest');
@@ -144,6 +145,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
   const [isShopCameraActive, setIsShopCameraActive] = useState(false);
   const shopQrRef = useRef<Html5Qrcode | null>(null);
   const shopScannerContainerId = 'reader-shopqr-portal';
+  const shopCameraStartTimerRef = useRef<number | null>(null);
   
   // Camera scanning states
   const [isCameraScannerActive, setIsCameraScannerActive] = useState(false);
@@ -153,6 +155,8 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
   // References for html5-qrcode
   const qrCodeInstanceRef = useRef<Html5Qrcode | null>(null);
   const scannerContainerId = 'reader-homepage-portal';
+  const cameraStartTimerRef = useRef<number | null>(null);
+  const scanSessionIdRef = useRef(0);
   // Guards against the camera firing multiple decodes for the same card
   // while a lookup is already in flight.
   const scanLockRef = useRef(false);
@@ -201,33 +205,38 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
   };
 
   const handlePinVerify = async () => {
-    if (!pendingPinCustomer) return;
-    const res = await db.verifyCardPin(pendingPinCustomer.qr_code, enteredPin.trim());
-    if (!res.valid) {
-      setPinError(res.error || 'Incorrect PIN. Please try again.');
-      return;
-    }
-    const verifiedCustomer = pendingPinCustomer;
-    setVerifiedPinToken(res.pinToken);
-    setShowPinPrompt(false);
-    setPendingPinCustomer(null);
-    setEnteredPin('');
-    setPinError(null);
+    if (!pendingPinCustomer || pinVerifying) return;
+    setPinVerifying(true);
+    try {
+      const res = await db.verifyCardPin(pendingPinCustomer.qr_code, enteredPin.trim());
+      if (!res.valid) {
+        setPinError(res.error || 'Incorrect PIN. Please try again.');
+        return;
+      }
+      const verifiedCustomer = pendingPinCustomer;
+      setVerifiedPinToken(res.pinToken);
+      setShowPinPrompt(false);
+      setPendingPinCustomer(null);
+      setEnteredPin('');
+      setPinError(null);
 
-    if (pinPurpose === 'shop') {
-      // System/shop scanner: the customer's PIN unlocks the discount form.
-      setScannedCustomer(verifiedCustomer);
-      setScanDone(true);
-      setCardPinVerified(true);
-      showScanPopup('valid', 'Card is valid', 'PIN verified. Continue with the discount form.');
-      scrollToDiscountForm();
-    } else {
-      setScannedCustomer(verifiedCustomer);
-      setShowPartners(true);
-      showScanPopup('valid', 'Card is valid', 'PIN verified. Browse partner outlets below.');
-      scrollToPartners();
+      if (pinPurpose === 'shop') {
+        // System/shop scanner: the customer's PIN unlocks the discount form.
+        setScannedCustomer(verifiedCustomer);
+        setScanDone(true);
+        setCardPinVerified(true);
+        showScanPopup('valid', 'Card is valid', 'PIN verified. Continue with the discount form.');
+        scrollToDiscountForm();
+      } else {
+        setScannedCustomer(verifiedCustomer);
+        setShowPartners(true);
+        showScanPopup('valid', 'Card is valid', 'PIN verified. Browse partner outlets below.');
+        scrollToPartners();
+      }
+      setPinPurpose('guest');
+    } finally {
+      setPinVerifying(false);
     }
-    setPinPurpose('guest');
   };
 
   const handlePinCancel = () => {
@@ -236,6 +245,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
     setPendingPinCustomer(null);
     setEnteredPin('');
     setPinError(null);
+    setPinVerifying(false);
     setPinPurpose('guest');
     if (wasShopScan) {
       // Return the terminal to stage 1 so the next card can be scanned.
@@ -480,18 +490,26 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
 
   // Start Html5Qrcode camera
   const startCameraScanner = async (mode: 'user' | 'environment') => {
-    // Only one camera at a time — stop the shop scanner first.
+    // Only one camera at a time — stop both scanners cleanly first.
     await stopShopCamera();
+    await stopCameraScanner();
+    const mySessionId = scanSessionIdRef.current;
+    scanLockRef.current = false;
     setScannerError(null);
     setIsCameraScannerActive(true);
     setScanDone(false);
 
     // Allow container element to render first
-    setTimeout(async () => {
+    cameraStartTimerRef.current = window.setTimeout(async () => {
+      cameraStartTimerRef.current = null;
+      if (scanSessionIdRef.current !== mySessionId) return;
       try {
         // Loaded on demand: the scanner bundle is only needed once a camera
         // opens, keeping the partner page light on mobile.
         const { Html5Qrcode } = await import('html5-qrcode');
+        if (scanSessionIdRef.current !== mySessionId) return;
+        const el = document.getElementById(scannerContainerId);
+        if (el) el.innerHTML = '';
         const html5QrCode = new Html5Qrcode(scannerContainerId);
         qrCodeInstanceRef.current = html5QrCode;
 
@@ -505,13 +523,20 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
             }
           },
           (decodedText) => {
+            if (scanSessionIdRef.current !== mySessionId) return;
             handleQRDecoded(decodedText);
           },
           () => {
             // Constant framing ticks, ignore silent errors
           }
         );
+        if (scanSessionIdRef.current !== mySessionId) {
+          try {
+            if (html5QrCode.isScanning) await html5QrCode.stop();
+          } catch { /* ignore */ }
+        }
       } catch (err: any) {
+        if (scanSessionIdRef.current !== mySessionId) return;
         console.error('QR camera start failure:', err);
         setScannerError(
           'Webcam access blocked or unavailable in this window. Use the high-fidelity sandbox buttons below to scan registered members!'
@@ -523,39 +548,64 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
 
   // Stop Html5Qrcode camera
   const stopCameraScanner = async () => {
-    if (qrCodeInstanceRef.current && qrCodeInstanceRef.current.isScanning) {
+    if (cameraStartTimerRef.current !== null) {
+      window.clearTimeout(cameraStartTimerRef.current);
+      cameraStartTimerRef.current = null;
+    }
+    scanSessionIdRef.current += 1;
+    const active = qrCodeInstanceRef.current;
+    qrCodeInstanceRef.current = null;
+    if (active) {
       try {
-        await qrCodeInstanceRef.current.stop();
+        if (active.isScanning) {
+          await active.stop();
+        }
       } catch (err) {
         console.error('Error stopping scanner:', err);
       }
+      try {
+        active.clear();
+      } catch { /* ignore */ }
     }
-    qrCodeInstanceRef.current = null;
     setIsCameraScannerActive(false);
   };
 
   // Stop the shop-QR camera
   const stopShopCamera = async () => {
-    if (shopQrRef.current && shopQrRef.current.isScanning) {
+    if (shopCameraStartTimerRef.current !== null) {
+      window.clearTimeout(shopCameraStartTimerRef.current);
+      shopCameraStartTimerRef.current = null;
+    }
+    const active = shopQrRef.current;
+    shopQrRef.current = null;
+    if (active) {
       try {
-        await shopQrRef.current.stop();
+        if (active.isScanning) {
+          await active.stop();
+        }
       } catch (err) {
         console.error('Error stopping shop scanner:', err);
       }
+      try {
+        active.clear();
+      } catch { /* ignore */ }
     }
-    shopQrRef.current = null;
     setIsShopCameraActive(false);
   };
 
   // Start the shop-QR camera (fills the discount form's shop automatically)
   const startShopCamera = async (mode: 'user' | 'environment') => {
-    // Only one camera at a time — stop the member-card scanner first.
+    // Only one camera at a time — stop both scanners cleanly first.
     await stopCameraScanner();
+    await stopShopCamera();
     setShopScanMsg(null);
     setIsShopCameraActive(true);
-    setTimeout(async () => {
+    shopCameraStartTimerRef.current = window.setTimeout(async () => {
+      shopCameraStartTimerRef.current = null;
       try {
         const { Html5Qrcode } = await import('html5-qrcode');
+        const el = document.getElementById(shopScannerContainerId);
+        if (el) el.innerHTML = '';
         const html5QrCode = new Html5Qrcode(shopScannerContainerId);
         shopQrRef.current = html5QrCode;
         await html5QrCode.start(
@@ -619,6 +669,13 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
   // Clean up scanners on unmount
   useEffect(() => {
     return () => {
+      if (cameraStartTimerRef.current !== null) {
+        window.clearTimeout(cameraStartTimerRef.current);
+      }
+      if (shopCameraStartTimerRef.current !== null) {
+        window.clearTimeout(shopCameraStartTimerRef.current);
+      }
+      scanSessionIdRef.current += 1;
       if (qrCodeInstanceRef.current && qrCodeInstanceRef.current.isScanning) {
         qrCodeInstanceRef.current.stop().catch(console.error);
       }
@@ -632,6 +689,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
   const handleQRDecoded = async (qrCodeText: string) => {
     if (scanLockRef.current) return;
     scanLockRef.current = true;
+    let keepLocked = false;
     try {
       const cleanCode = qrCodeText.trim();
       const customer = await db.getCustomerByQRCode(cleanCode);
@@ -657,6 +715,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
         }
 
         setScanErrorState(null);
+        keepLocked = true;
         await stopCameraScanner();
         if (isShopSession) {
           // System/shop scanner: ask for the customer's card PIN (when one is
@@ -701,7 +760,11 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
         );
       }
     } finally {
-      scanLockRef.current = false;
+      if (!keepLocked) {
+        scanLockRef.current = false;
+      } else {
+        window.setTimeout(() => { scanLockRef.current = false; }, 300);
+      }
     }
   };
 
@@ -818,108 +881,6 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
     }
   };
 
-// --- Card PIN Prompt (system/shop scanner) ---
-  if (showPinPrompt && pendingPinCustomer) {
-    return (
-      <div className="min-h-screen bg-slate-50/60 dark:bg-slate-950 flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-lg p-8 space-y-6">
-          <div className="text-center">
-            <div className="w-14 h-14 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto mb-3">
-              <svg className="w-7 h-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            </div>
-            <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100">Customer PIN Required</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Ask the customer for the 4-digit PIN of card{' '}
-              <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">{pendingPinCustomer.qr_code}</span>{' '}
-              to open the discount form.
-            </p>
-          </div>
-          <div className="space-y-4">
-            <input
-              type="password"
-              inputMode="numeric"
-              maxLength={4}
-              value={enteredPin}
-              onChange={(e) => setEnteredPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-              placeholder="••••"
-              className="w-full px-4 py-3 border border-slate-200 dark:border-slate-800 rounded-xl text-center text-2xl tracking-widest font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              autoFocus
-            />
-            {pinError && <div className="bg-red-50 dark:bg-red-950/50 border border-red-100 dark:border-red-900 text-red-600 dark:text-red-400 p-3 rounded-xl text-xs text-center">{pinError}</div>}
-            <button
-              onClick={handlePinVerify}
-              className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-semibold cursor-pointer"
-            >
-              Verify PIN
-            </button>
-            <button
-              onClick={handlePinCancel}
-              className="w-full py-2 text-slate-500 dark:text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-300 text-xs font-semibold cursor-pointer"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-// --- Discount Activation PIN Prompt ---
-  if (showDiscountPinPrompt && scannedCustomer) {
-    return (
-      <div className="min-h-screen bg-slate-50/60 dark:bg-slate-950 flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-lg p-8 space-y-6">
-          <div className="text-center">
-            <div className="w-14 h-14 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto mb-3">
-              <svg className="w-7 h-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            </div>
-            <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100">Enter Card PIN</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Enter the 4-digit PIN for <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">{scannedCustomer.qr_code}</span> to apply the discount
-            </p>
-          </div>
-          <div className="space-y-4">
-            <input
-              type="password"
-              inputMode="numeric"
-              maxLength={4}
-              value={discountPin}
-              onChange={(e) => setDiscountPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-              placeholder="••••"
-              className="w-full px-4 py-3 border border-slate-200 dark:border-slate-800 rounded-xl text-center text-2xl tracking-widest font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              autoFocus
-            />
-            {discountPinError && <div className="bg-red-50 dark:bg-red-950/50 border border-red-100 dark:border-red-900 text-red-600 dark:text-red-400 p-3 rounded-xl text-xs text-center">{discountPinError}</div>}
-            <button
-              onClick={async () => {
-                const res = await db.verifyCardPin(scannedCustomer.qr_code, discountPin.trim());
-                if (res.valid) {
-                  setVerifiedPinToken(res.pinToken);
-                  setCardPinVerified(true);
-                  setShowDiscountPinPrompt(false);
-                  setDiscountPin('');
-                  setDiscountPinError(null);
-                  await executeTransaction(res.pinToken);
-                } else {
-                  setDiscountPinError(res.error || 'Incorrect PIN. Please try again.');
-                }
-              }}
-              className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-semibold cursor-pointer"
-            >
-              Verify & Apply Discount
-            </button>
-            <button
-              onClick={() => { setShowDiscountPinPrompt(false); setDiscountPin(''); setDiscountPinError(null); }}
-              className="w-full py-2 text-slate-500 dark:text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-300 text-xs font-semibold cursor-pointer"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="min-h-screen bg-slate-50/60 dark:bg-slate-950 py-6 px-4">
       <div className="max-w-6xl mx-auto space-y-6">
@@ -932,9 +893,15 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
           <div className="flex items-center gap-2">
             <LiveBadge live={portalLive} compact />
             {!partnersPageVisible && (
-              <a href="/login" className="px-3 sm:px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 text-slate-700 dark:text-slate-200 rounded-xl text-[11px] font-bold uppercase tracking-wider active:scale-95 transition-all">
-                Partner Login
-              </a>
+              isShopSession ? (
+                <a href="/dashboard" className="px-3 sm:px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 text-slate-700 dark:text-slate-200 rounded-xl text-[11px] font-bold uppercase tracking-wider active:scale-95 transition-all">
+                  Dashboard
+                </a>
+              ) : (
+                <a href="/login" className="px-3 sm:px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 text-slate-700 dark:text-slate-200 rounded-xl text-[11px] font-bold uppercase tracking-wider active:scale-95 transition-all">
+                  Partner Login
+                </a>
+              )
             )}
             <ThemeToggle />
           </div>
@@ -1585,6 +1552,162 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
 
       </div>
       </div>
+
+      {/* Card PIN Prompt modal (system/shop scanner — keeps terminal visible behind dialog) */}
+      {showPinPrompt && pendingPinCustomer && (
+        <div className="fixed inset-0 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 z-[65] mi-fade-in">
+          <div className="max-w-sm w-full bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-5 mi-sheet-up">
+            <div className="text-center">
+              <div className="w-14 h-14 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto mb-3">
+                <svg className="w-7 h-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </div>
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 mb-2">
+                <span>{pendingPinCustomer.name}</span>
+                <span>·</span>
+                <span className="font-mono">{pendingPinCustomer.qr_code}</span>
+              </div>
+              <h2 className="text-base font-bold text-slate-800 dark:text-slate-100">Customer PIN Required</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                Ask the customer for the 4-digit PIN of card{' '}
+                <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">{pendingPinCustomer.qr_code}</span>{' '}
+                to open the discount form.
+              </p>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handlePinVerify();
+              }}
+              className="space-y-3"
+            >
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={enteredPin}
+                onChange={(e) => {
+                  setEnteredPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                  setPinError(null);
+                }}
+                placeholder="••••"
+                className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-xl text-center text-2xl tracking-[0.6em] font-black focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                autoFocus
+              />
+              {pinError && (
+                <div className="bg-red-50 dark:bg-red-950/50 border border-red-100 dark:border-red-900 text-red-600 dark:text-red-400 p-3 rounded-xl text-xs text-center font-semibold">
+                  {pinError}
+                </div>
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={pinVerifying}
+                  onClick={handlePinCancel}
+                  className="flex-1 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-60"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={enteredPin.length !== 4 || pinVerifying}
+                  className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
+                >
+                  {pinVerifying ? (
+                    <CircularLoader inline size="xs" tone="white" label="Verifying…" />
+                  ) : (
+                    'Verify PIN'
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Discount Activation PIN Prompt modal */}
+      {showDiscountPinPrompt && scannedCustomer && (
+        <div className="fixed inset-0 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 z-[65] mi-fade-in">
+          <div className="max-w-sm w-full bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-5 mi-sheet-up">
+            <div className="text-center">
+              <div className="w-14 h-14 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto mb-3">
+                <svg className="w-7 h-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </div>
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 mb-2">
+                <span>{scannedCustomer.name}</span>
+                <span>·</span>
+                <span className="font-mono">{scannedCustomer.qr_code}</span>
+              </div>
+              <h2 className="text-base font-bold text-slate-800 dark:text-slate-100">Enter Card PIN</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                Enter the 4-digit PIN for <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">{scannedCustomer.qr_code}</span> to apply the discount.
+              </p>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (pinVerifying || discountPin.length !== 4) return;
+                setPinVerifying(true);
+                try {
+                  const res = await db.verifyCardPin(scannedCustomer.qr_code, discountPin.trim());
+                  if (res.valid) {
+                    setVerifiedPinToken(res.pinToken);
+                    setCardPinVerified(true);
+                    setShowDiscountPinPrompt(false);
+                    setDiscountPin('');
+                    setDiscountPinError(null);
+                    await executeTransaction(res.pinToken);
+                  } else {
+                    setDiscountPinError(res.error || 'Incorrect PIN. Please try again.');
+                  }
+                } finally {
+                  setPinVerifying(false);
+                }
+              }}
+              className="space-y-3"
+            >
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={discountPin}
+                onChange={(e) => {
+                  setDiscountPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                  setDiscountPinError(null);
+                }}
+                placeholder="••••"
+                className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-xl text-center text-2xl tracking-[0.6em] font-black focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                autoFocus
+              />
+              {discountPinError && (
+                <div className="bg-red-50 dark:bg-red-950/50 border border-red-100 dark:border-red-900 text-red-600 dark:text-red-400 p-3 rounded-xl text-xs text-center font-semibold">
+                  {discountPinError}
+                </div>
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={pinVerifying}
+                  onClick={() => { setShowDiscountPinPrompt(false); setDiscountPin(''); setDiscountPinError(null); }}
+                  className="flex-1 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-60"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={discountPin.length !== 4 || pinVerifying}
+                  className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
+                >
+                  {pinVerifying ? (
+                    <CircularLoader inline size="xs" tone="white" label="Verifying…" />
+                  ) : (
+                    'Apply'
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

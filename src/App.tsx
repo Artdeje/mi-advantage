@@ -3,17 +3,17 @@ import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation } from
 import { db } from "./lib/supabase";
 import { getSupabase } from "./lib/supabaseClient";
 import { AuthUser, Customization } from "./types";
-import LoginPage from "./pages/LoginPage";
-import RegisterPage from "./pages/RegisterPage";
-import ShopRegistrationPage from "./pages/ShopRegistrationPage";
-import CustomerPortal from "./components/CustomerPortal";
-import WelcomePage from "./components/WelcomePage";
 import CircularLoader from "./components/CircularLoader";
+import { AppErrorBoundary } from "./components/ErrorBoundary";
 import { applyTheme, getInitialTheme } from "./lib/theme";
 
-// Heavy routes load on demand: the dashboards pull in charting (recharts) and
-// the PDF toolkit (jsPDF). Keeping them out of the entry chunk makes the
-// landing/scan pages much lighter on mobile.
+// Load routes on demand so first paint on slow cellular connections only
+// downloads the entry shell and the single requested page.
+const WelcomePage = React.lazy(() => import("./components/WelcomePage"));
+const CustomerPortal = React.lazy(() => import("./components/CustomerPortal"));
+const LoginPage = React.lazy(() => import("./pages/LoginPage"));
+const RegisterPage = React.lazy(() => import("./pages/RegisterPage"));
+const ShopRegistrationPage = React.lazy(() => import("./pages/ShopRegistrationPage"));
 const AdminDashboard = React.lazy(() => import("./components/AdminDashboard"));
 const ShopDashboard = React.lazy(() => import("./components/ShopDashboard"));
 
@@ -200,19 +200,21 @@ function AppContent() {
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <React.Suspense
-        fallback={
-          <CircularLoader
-            fullScreen
-            size="lg"
-            label="Loading…"
-            sublabel="Preparing your workspace"
-          />
-        }
-      >
-        <AppContent />
-      </React.Suspense>
-    </BrowserRouter>
+    <AppErrorBoundary>
+      <BrowserRouter>
+        <React.Suspense
+          fallback={
+            <CircularLoader
+              fullScreen
+              size="lg"
+              label="Loading…"
+              sublabel="Preparing your workspace"
+            />
+          }
+        >
+          <AppContent />
+        </React.Suspense>
+      </BrowserRouter>
+    </AppErrorBoundary>
   );
 }

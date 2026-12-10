@@ -79,10 +79,13 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
   const [pendingPinCustomer, setPendingPinCustomer] = useState<Customer | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
-  
+  const [pinVerifying, setPinVerifying] = useState(false);
+
   // Ref for scanner
   const qrCodeInstanceRef = useRef<Html5Qrcode | null>(null);
   const containerId = 'shop-portal-scanner';
+  const cameraStartTimerRef = useRef<number | null>(null);
+  const scanSessionIdRef = useRef(0);
   // Guards against the camera firing multiple decodes for the same card
   // while a lookup is already in flight (caused repeat alerts / UI thrash
   // that looked like the page navigating away).
@@ -425,6 +428,10 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
   // Clean up scanner on unmount
   useEffect(() => {
     return () => {
+      if (cameraStartTimerRef.current !== null) {
+        window.clearTimeout(cameraStartTimerRef.current);
+      }
+      scanSessionIdRef.current += 1;
       if (qrCodeInstanceRef.current && qrCodeInstanceRef.current.isScanning) {
         qrCodeInstanceRef.current.stop().catch(console.error);
       }
@@ -490,14 +497,43 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
     }
   };
 
+  const stopCamera = async () => {
+    if (cameraStartTimerRef.current !== null) {
+      window.clearTimeout(cameraStartTimerRef.current);
+      cameraStartTimerRef.current = null;
+    }
+    scanSessionIdRef.current += 1;
+    const active = qrCodeInstanceRef.current;
+    qrCodeInstanceRef.current = null;
+    if (active) {
+      try {
+        if (active.isScanning) {
+          await active.stop();
+        }
+      } catch (e) {
+        console.error('Stop scanner error:', e);
+      }
+      try {
+        active.clear();
+      } catch { /* ignore */ }
+    }
+    setIsCameraActive(false);
+  };
+
   const startCamera = async (mode: 'user' | 'environment') => {
+    await stopCamera();
+    const mySessionId = scanSessionIdRef.current;
+    scanLockRef.current = false;
     setScannerError(null);
     setScanDone(false);
     setIsCameraActive(true);
 
-    setTimeout(async () => {
+    cameraStartTimerRef.current = window.setTimeout(async () => {
+      cameraStartTimerRef.current = null;
+      if (scanSessionIdRef.current !== mySessionId) return;
       // Loaded on demand so the dashboard shell stays light.
       const { Html5Qrcode } = await import('html5-qrcode');
+      if (scanSessionIdRef.current !== mySessionId) return;
       const opposite = mode === 'user' ? 'environment' : 'user';
 
       // Enumerate real cameras; some devices (e.g. tablets) have no front camera.
@@ -524,6 +560,7 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
       } catch {
         cameras = [];
       }
+      if (scanSessionIdRef.current !== mySessionId) return;
 
       // Ordered attempts: exact device → requested facing → opposite facing → any camera.
       const attempts: Array<Record<string, unknown>> = [];
@@ -534,6 +571,7 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
 
       let startedWith: 'user' | 'environment' | null = null;
       for (const constraints of attempts) {
+        if (scanSessionIdRef.current !== mySessionId) break;
         try {
           clearScannerContainer();
           const scanner = new Html5Qrcode(containerId);
@@ -548,10 +586,17 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
               },
             },
             (text) => {
+              if (scanSessionIdRef.current !== mySessionId) return;
               handleDecodedQR(text);
             },
             () => {},
           );
+          if (scanSessionIdRef.current !== mySessionId) {
+            try {
+              if (scanner.isScanning) await scanner.stop();
+            } catch { /* ignore */ }
+            return;
+          }
           startedWith =
             constraints.deviceId
               ? (chosenIsFront ? 'user' : 'environment')
@@ -563,6 +608,7 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
         }
       }
 
+      if (scanSessionIdRef.current !== mySessionId) return;
       if (!startedWith) {
         console.error('Shop scanner error: no camera feed available');
         setScannerError('No camera feed available on this device. Please utilize the scan simulator below!');
@@ -571,18 +617,6 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
       }
       setFacingMode(startedWith);
     }, 150);
-  };
-
-  const stopCamera = async () => {
-    if (qrCodeInstanceRef.current && qrCodeInstanceRef.current.isScanning) {
-      try {
-        await qrCodeInstanceRef.current.stop();
-      } catch (e) {
-        console.error('Stop scanner error:', e);
-      }
-    }
-    qrCodeInstanceRef.current = null;
-    setIsCameraActive(false);
   };
 
   // Close the scanner popup and release the camera.
@@ -606,26 +640,32 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
     const simInput = document.getElementById('shop-simulator-scan-input') as HTMLInputElement | null;
     if (simInput) simInput.value = '';
     await closeScanModal();
+    setActiveTab('dashboard');
     setScanOpen(true);
     showScanVerdict('valid', outcome.message, outcome.detail);
     scrollToDiscountForm();
   };
 
   const handleShopPinVerify = async () => {
-    if (!pendingPinCustomer) return;
-    const res = await db.verifyCardPin(pendingPinCustomer.qr_code, pinInput.trim());
-    if (!res.valid) {
-      setPinError(res.error || 'Incorrect PIN. Please try again.');
-      return;
+    if (!pendingPinCustomer || pinVerifying) return;
+    setPinVerifying(true);
+    try {
+      const res = await db.verifyCardPin(pendingPinCustomer.qr_code, pinInput.trim());
+      if (!res.valid) {
+        setPinError(res.error || 'Incorrect PIN. Please try again.');
+        return;
+      }
+      await finishShopScan(pendingPinCustomer, getCardScanOutcome(pendingPinCustomer));
+    } finally {
+      setPinVerifying(false);
     }
-    await finishShopScan(pendingPinCustomer, getCardScanOutcome(pendingPinCustomer));
   };
 
   const cancelShopPin = () => {
-    // Back to the scanner step; the camera was stopped when the PIN step opened.
     setPendingPinCustomer(null);
     setPinInput('');
     setPinError(null);
+    setPinVerifying(false);
     const simInput = document.getElementById('shop-simulator-scan-input') as HTMLInputElement | null;
     if (simInput) simInput.value = '';
   };
@@ -634,6 +674,7 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
     // Ignore repeat frames for a card we are already resolving.
     if (scanLockRef.current) return;
     scanLockRef.current = true;
+    let keepLocked = false;
     try {
       const customer = await db.getCustomerByQRCode(code.trim());
       if (customer) {
@@ -649,10 +690,11 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
           return;
         }
         setScanErrorState(null);
-        // PIN-protected card: stop the camera (so it cannot re-fire) and ask
-        // for the customer's 4-digit code before filling the form.
+        // PIN-protected card: close the scanner dialog cleanly (stopping camera so
+        // it cannot re-fire or leave a double dark backdrop) before asking PIN.
         if (customer.has_pin || customer.activation_pin) {
-          await stopCamera();
+          keepLocked = true;
+          await closeScanModal();
           setScannedCustomer(null);
           setScanDone(false);
           setPendingPinCustomer(customer);
@@ -661,6 +703,7 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
           return;
         }
         // Legacy cards without a PIN fill the form immediately.
+        keepLocked = true;
         await finishShopScan(customer, outcome);
       } else {
         setScanErrorState(null);
@@ -672,7 +715,11 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
         );
       }
     } finally {
-      scanLockRef.current = false;
+      if (!keepLocked) {
+        scanLockRef.current = false;
+      } else {
+        window.setTimeout(() => { scanLockRef.current = false; }, 300);
+      }
     }
   };
 
@@ -1164,255 +1211,6 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
       <div className="space-y-6">
         {activeTab === 'dashboard' && (
           <div className="space-y-6" id="shop-dashboard-tab">
-            {/* SCANNER POPUP — scan here, then the filled discount form appears below */}
-            {scanModalOpen && (
-            <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-              <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto shadow-2xl p-6 relative">
-                <button onClick={closeScanModal} aria-label="Close scanner" title="Close scanner" className="absolute top-4 right-4 p-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-500 dark:text-slate-400 cursor-pointer z-20">
-                  <XCircle className="w-4 h-4" />
-                </button>
-                <div className="flex items-center gap-3 mb-4">
-                  <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
-                    <Camera className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 tracking-tight">Scan Member Card</h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">The discount form below fills instantly after a valid scan</p>
-                  </div>
-                </div>
-                <div className="flex items-center justify-between mb-3">
-                  <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Step 1: Scan Member Card</span>
-                  <button
-                    onClick={toggleFacingMode}
-                    className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition-all cursor-pointer"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>{facingMode === 'user' ? 'Rear' : 'Front'} Camera</span>
-                  </button>
-                </div>
-                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col items-center relative overflow-hidden min-h-[280px]">
-                <div className="absolute top-2 left-2 w-8 h-8 border-t-2 border-l-2 border-emerald-500 rounded-tl-lg pointer-events-none" />
-                <div className="absolute top-2 right-2 w-8 h-8 border-t-2 border-r-2 border-emerald-500 rounded-tr-lg pointer-events-none" />
-                <div className="absolute bottom-2 left-2 w-8 h-8 border-b-2 border-l-2 border-emerald-500 rounded-bl-lg pointer-events-none" />
-                <div className="absolute bottom-2 right-2 w-8 h-8 border-b-2 border-r-2 border-emerald-500 rounded-br-lg pointer-events-none" />
-
-                {!isCameraActive ? (
-                  <div className="py-8 px-6 text-center flex flex-col items-center relative z-10">
-                    <div className="w-14 h-14 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-emerald-400 mb-3 animate-pulse">
-                      <Camera className="w-7 h-7" />
-                    </div>
-                    <h3 className="font-bold text-slate-100 text-sm uppercase tracking-wider mb-1">Scanner Idle</h3>
-                    <p className="text-xs text-slate-400 max-w-sm mb-5 leading-relaxed">
-                      Activate camera feed to scan customer QR cards, auto-fill name records, and apply store discounts.
-                    </p>
-                    <button
-                      onClick={() => startCamera(facingMode)}
-                      className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider shadow-sm transition-all cursor-pointer"
-                    >
-                      Activate QR Scanner Camera
-                    </button>
-                  </div>
-                ) : (
-                  <div className="w-full relative z-10 flex flex-col items-center">
-                    <div id={containerId} className="relative w-full max-w-[300px] mx-auto aspect-square rounded-xl overflow-hidden border border-slate-800 bg-black">
-                      <div className="absolute left-3 right-3 h-0.5 bg-emerald-400/40 shadow-[0_0_12px_#10b981] top-1/2 pointer-events-none z-10" />
-                    </div>
-                    <button
-                      onClick={stopCamera}
-                      className="mt-3 px-5 py-2 bg-red-600 hover:bg-red-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all z-20 shadow cursor-pointer flex items-center gap-1.5"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      Stop Scanner
-                    </button>
-                  </div>
-                )}
-
-                {scannerError && (
-                  <div className="mt-3 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 rounded-xl p-3 flex items-start gap-2.5 text-left text-xs text-amber-800 dark:text-amber-300 relative z-10">
-                    <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                    <div>
-                      <p className="font-bold text-amber-900 dark:text-amber-200 uppercase tracking-wider">Sandboxed Camera Warning</p>
-                      <p className="mt-0.5 text-amber-700 dark:text-amber-300 leading-relaxed text-[11px]">{scannerError}</p>
-                    </div>
-                  </div>
-                )}
-
-                {scanErrorState && (
-                  <div className="mt-3 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-xl p-3 flex items-start gap-2.5 text-left text-xs text-red-800 dark:text-red-300 relative z-10 w-full animate-bounce">
-                    <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-                    <div>
-                      <p className="font-bold text-red-950 dark:text-red-200 uppercase tracking-wider">Access Denied: Card Blocked</p>
-                      <p className="mt-0.5 text-red-700 dark:text-red-300 leading-relaxed text-[11px]">{scanErrorState}</p>
-                    </div>
-                  </div>
-                )}
-                </div>
-
-                <div className="border-t border-dashed border-slate-200 dark:border-slate-800 mt-5 pt-5">
-                  <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2 flex items-center gap-2">
-                    <UserCheck className="w-3.5 h-3.5" />
-                    <span>Simulated Customer QR Scan (Sandbox Mode)</span>
-                  </h4>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-3 leading-relaxed">
-                    Type any member card code below to simulate a card swipe/scanner action:
-                  </p>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="text"
-                      id="shop-simulator-scan-input"
-                      placeholder="e.g. CUST-####"
-                      className="flex-1 px-4 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          const val = (e.target as HTMLInputElement).value.trim();
-                          if (val) handleDecodedQR(val);
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const input = document.getElementById('shop-simulator-scan-input') as HTMLInputElement;
-                        if (input && input.value.trim()) {
-                          handleDecodedQR(input.value.trim());
-                        } else {
-                          alert('Please type a valid membership code.');
-                        }
-                      }}
-                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap"
-                    >
-                      Simulate
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-            )}
-            {/* Internal scanner PIN gate — shown after a valid scan of a
-                PIN-protected card, before the form is filled in place. */}
-            {pendingPinCustomer && (
-              <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-sm flex items-center justify-center p-4 z-[65]">
-                <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-5">
-                  <div className="text-center">
-                    <div className="w-14 h-14 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto mb-3">
-                      <Lock className="w-7 h-7" />
-                    </div>
-                    <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">Customer PIN Required</h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                      Ask the customer for the 4-digit PIN of card{' '}
-                      <span className="font-mono font-bold">{pendingPinCustomer.qr_code}</span> to fill the discount form.
-                    </p>
-                  </div>
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      handleShopPinVerify();
-                    }}
-                    className="space-y-3"
-                  >
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      autoFocus
-                      maxLength={4}
-                      value={pinInput}
-                      onChange={(e) => {
-                        setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
-                        setPinError(null);
-                      }}
-                      placeholder="••••"
-                      className="w-full text-center tracking-[0.6em] text-2xl font-black px-4 py-3 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                    {pinError && (
-                      <p className="text-xs font-semibold text-red-600 dark:text-red-400 text-center">{pinError}</p>
-                    )}
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={cancelShopPin}
-                        className="flex-1 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={pinInput.length !== 4}
-                        className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer disabled:cursor-not-allowed"
-                      >
-                        Verify PIN
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              </div>
-            )}
-            {/* Scan verdict popup — valid scans fill the form in place;
-                blocked / unknown cards stay put with animated warning lights. */}
-            {scanVerdict && (
-              <div
-                className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4 z-[60]"
-                onClick={() => { if (scanVerdictTimer.current) { window.clearTimeout(scanVerdictTimer.current); scanVerdictTimer.current = null; } setScanVerdict(null); }}
-              >
-                <div
-                  className={`bg-white dark:bg-slate-900 rounded-3xl max-w-sm w-full p-6 text-center shadow-2xl border-2 cursor-pointer ${
-                    scanVerdict.kind === 'valid'
-                      ? 'border-emerald-500'
-                      : scanVerdict.kind === 'renew'
-                        ? 'border-amber-400 mi-warn-ring-amber'
-                        : 'border-red-500 mi-warn-ring'
-                  }`}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {scanVerdict.kind !== 'valid' && (
-                    <div className="flex items-center justify-center gap-3 mb-3">
-                      <span className={`mi-lamp ${scanVerdict.kind === 'renew' ? 'mi-lamp-amber' : 'mi-lamp-red'}`} />
-                      <span className={`w-2 h-2 rounded-full ${scanVerdict.kind === 'renew' ? 'bg-amber-300' : 'bg-red-300'}`} />
-                      <span className={`mi-lamp ${scanVerdict.kind === 'renew' ? 'mi-lamp-red' : 'mi-lamp-amber'}`} />
-                    </div>
-                  )}
-                  <div className="flex justify-center">
-                    <span
-                      className={`w-14 h-14 rounded-2xl flex items-center justify-center ${
-                        scanVerdict.kind === 'valid'
-                          ? 'bg-emerald-600 text-white'
-                          : scanVerdict.kind === 'renew'
-                            ? 'bg-amber-500 text-white'
-                            : 'bg-red-600 text-white'
-                      }`}
-                    >
-                      {scanVerdict.kind === 'valid' ? <CheckCircle2 className="w-7 h-7" /> : <AlertTriangle className="w-7 h-7" />}
-                    </span>
-                  </div>
-                  <p
-                    className={`mt-3 text-base font-black uppercase tracking-wider ${
-                      scanVerdict.kind === 'valid'
-                        ? 'text-emerald-700 dark:text-emerald-300'
-                        : scanVerdict.kind === 'renew'
-                          ? 'text-amber-700 dark:text-amber-300'
-                          : 'text-red-700 dark:text-red-300'
-                    }`}
-                  >
-                    {scanVerdict.message}
-                  </p>
-                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">{scanVerdict.detail}</p>
-                  <button
-                    type="button"
-                    onClick={() => { if (scanVerdictTimer.current) { window.clearTimeout(scanVerdictTimer.current); scanVerdictTimer.current = null; } setScanVerdict(null); }}
-                    className={`mt-4 w-full py-2.5 text-white rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer transition-all ${
-                      scanVerdict.kind === 'valid'
-                        ? 'bg-emerald-600 hover:bg-emerald-700'
-                        : scanVerdict.kind === 'renew'
-                          ? 'bg-amber-600 hover:bg-amber-700'
-                          : 'bg-red-600 hover:bg-red-700'
-                    }`}
-                  >
-                    {scanVerdict.kind === 'valid' ? 'Continue to form' : 'Scan again'}
-                  </button>
-                </div>
-              </div>
-            )}
-
             {/* DASHBOARD CHARTS: top customers + sales trend */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-6 text-slate-800 dark:text-slate-100">
@@ -2090,6 +1888,267 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
           </div>
         )}
       </div>
+
+      {/* SCANNER POPUP — rendered at root level so mobile bottom Scan works on every tab */}
+      {scanModalOpen && (
+      <div className="fixed inset-0 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 z-50 mi-fade-in">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-slate-800 p-6 relative mi-sheet-up">
+          <button onClick={closeScanModal} aria-label="Close scanner" title="Close scanner" className="absolute top-4 right-4 p-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-500 dark:text-slate-400 cursor-pointer z-20">
+            <XCircle className="w-4 h-4" />
+          </button>
+          <div className="flex items-center gap-3 mb-4">
+            <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
+              <Camera className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 tracking-tight">Scan Member Card</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">The discount form fills automatically after a valid scan</p>
+            </div>
+          </div>
+          <div className="flex items-center justify-between mb-3">
+            <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Step 1: Scan Member Card</span>
+            <button
+              onClick={toggleFacingMode}
+              className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition-all cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{facingMode === 'user' ? 'Rear' : 'Front'} Camera</span>
+            </button>
+          </div>
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col items-center relative overflow-hidden min-h-[280px]">
+          <div className="absolute top-2 left-2 w-8 h-8 border-t-2 border-l-2 border-emerald-500 rounded-tl-lg pointer-events-none" />
+          <div className="absolute top-2 right-2 w-8 h-8 border-t-2 border-r-2 border-emerald-500 rounded-tr-lg pointer-events-none" />
+          <div className="absolute bottom-2 left-2 w-8 h-8 border-b-2 border-l-2 border-emerald-500 rounded-bl-lg pointer-events-none" />
+          <div className="absolute bottom-2 right-2 w-8 h-8 border-b-2 border-r-2 border-emerald-500 rounded-br-lg pointer-events-none" />
+
+          {!isCameraActive ? (
+            <div className="py-8 px-6 text-center flex flex-col items-center relative z-10">
+              <div className="w-14 h-14 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-emerald-400 mb-3 animate-pulse">
+                <Camera className="w-7 h-7" />
+              </div>
+              <h3 className="font-bold text-slate-100 text-sm uppercase tracking-wider mb-1">Scanner Idle</h3>
+              <p className="text-xs text-slate-400 max-w-sm mb-5 leading-relaxed">
+                Activate camera feed to scan customer QR cards, auto-fill name records, and apply store discounts.
+              </p>
+              <button
+                onClick={() => startCamera(facingMode)}
+                className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider shadow-sm transition-all cursor-pointer"
+              >
+                Activate QR Scanner Camera
+              </button>
+            </div>
+          ) : (
+            <div className="w-full relative z-10 flex flex-col items-center">
+              <div id={containerId} className="relative w-full max-w-[300px] mx-auto aspect-square rounded-xl overflow-hidden border border-slate-800 bg-black">
+                <div className="absolute left-3 right-3 h-0.5 bg-emerald-400/40 shadow-[0_0_12px_#10b981] top-1/2 pointer-events-none z-10" />
+              </div>
+              <button
+                onClick={stopCamera}
+                className="mt-3 px-5 py-2 bg-red-600 hover:bg-red-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all z-20 shadow cursor-pointer flex items-center gap-1.5"
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                Stop Scanner
+              </button>
+            </div>
+          )}
+
+          {scannerError && (
+            <div className="mt-3 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 rounded-xl p-3 flex items-start gap-2.5 text-left text-xs text-amber-800 dark:text-amber-300 relative z-10">
+              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold text-amber-900 dark:text-amber-200 uppercase tracking-wider">Sandboxed Camera Warning</p>
+                <p className="mt-0.5 text-amber-700 dark:text-amber-300 leading-relaxed text-[11px]">{scannerError}</p>
+              </div>
+            </div>
+          )}
+
+          {scanErrorState && (
+            <div className="mt-3 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-xl p-3 flex items-start gap-2.5 text-left text-xs text-red-800 dark:text-red-300 relative z-10 w-full animate-bounce">
+              <AlertTriangle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold text-red-950 dark:text-red-200 uppercase tracking-wider">Access Denied: Card Blocked</p>
+                <p className="mt-0.5 text-red-700 dark:text-red-300 leading-relaxed text-[11px]">{scanErrorState}</p>
+              </div>
+            </div>
+          )}
+          </div>
+
+          <div className="border-t border-dashed border-slate-200 dark:border-slate-800 mt-5 pt-5">
+            <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2 flex items-center gap-2">
+              <UserCheck className="w-3.5 h-3.5" />
+              <span>Simulated Customer QR Scan (Sandbox Mode)</span>
+            </h4>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3 leading-relaxed">
+              Type any member card code below to simulate a card swipe/scanner action:
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                id="shop-simulator-scan-input"
+                placeholder="e.g. CUST-####"
+                className="flex-1 px-4 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const val = (e.target as HTMLInputElement).value.trim();
+                    if (val) handleDecodedQR(val);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const input = document.getElementById('shop-simulator-scan-input') as HTMLInputElement;
+                  if (input && input.value.trim()) {
+                    handleDecodedQR(input.value.trim());
+                  } else {
+                    alert('Please type a valid membership code.');
+                  }
+                }}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap"
+              >
+                Simulate
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+      )}
+
+      {/* Internal scanner PIN gate — shown after closing the scanner modal cleanly */}
+      {pendingPinCustomer && (
+        <div className="fixed inset-0 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 z-[65] mi-fade-in">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-5 mi-sheet-up">
+            <div className="text-center">
+              <div className="w-14 h-14 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto mb-3">
+                <Lock className="w-7 h-7" />
+              </div>
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 mb-2">
+                <span>{pendingPinCustomer.name}</span>
+                <span>·</span>
+                <span className="font-mono">{pendingPinCustomer.qr_code}</span>
+              </div>
+              <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">Customer PIN Required</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                Ask the customer for their 4-digit PIN to auto-fill card{' '}
+                <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">{pendingPinCustomer.qr_code}</span>{' '}
+                into the discount form.
+              </p>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleShopPinVerify();
+              }}
+              className="space-y-3"
+            >
+              <input
+                type="password"
+                inputMode="numeric"
+                autoFocus
+                maxLength={4}
+                value={pinInput}
+                onChange={(e) => {
+                  setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
+                  setPinError(null);
+                }}
+                placeholder="••••"
+                className="w-full text-center tracking-[0.6em] text-2xl font-black px-4 py-3 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+              {pinError && (
+                <p className="text-xs font-semibold text-red-600 dark:text-red-400 text-center">{pinError}</p>
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={pinVerifying}
+                  onClick={cancelShopPin}
+                  className="flex-1 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-60"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={pinInput.length !== 4 || pinVerifying}
+                  className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
+                >
+                  {pinVerifying ? (
+                    <CircularLoader inline size="xs" tone="white" label="Verifying…" />
+                  ) : (
+                    'Verify PIN'
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Scan verdict popup — valid scans fill the form in place;
+          blocked / unknown cards stay put with animated warning lights. */}
+      {scanVerdict && (
+        <div
+          className="fixed inset-0 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 z-[60] mi-fade-in"
+          onClick={() => { if (scanVerdictTimer.current) { window.clearTimeout(scanVerdictTimer.current); scanVerdictTimer.current = null; } setScanVerdict(null); }}
+        >
+          <div
+            className={`bg-white dark:bg-slate-900 rounded-3xl max-w-sm w-full p-6 text-center shadow-2xl border-2 cursor-pointer mi-sheet-up ${
+              scanVerdict.kind === 'valid'
+                ? 'border-emerald-500'
+                : scanVerdict.kind === 'renew'
+                  ? 'border-amber-400 mi-warn-ring-amber'
+                  : 'border-red-500 mi-warn-ring'
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {scanVerdict.kind !== 'valid' && (
+              <div className="flex items-center justify-center gap-3 mb-3">
+                <span className={`mi-lamp ${scanVerdict.kind === 'renew' ? 'mi-lamp-amber' : 'mi-lamp-red'}`} />
+                <span className={`w-2 h-2 rounded-full ${scanVerdict.kind === 'renew' ? 'bg-amber-300' : 'bg-red-300'}`} />
+                <span className={`mi-lamp ${scanVerdict.kind === 'renew' ? 'mi-lamp-red' : 'mi-lamp-amber'}`} />
+              </div>
+            )}
+            <div className="flex justify-center">
+              <span
+                className={`w-14 h-14 rounded-2xl flex items-center justify-center ${
+                  scanVerdict.kind === 'valid'
+                    ? 'bg-emerald-600 text-white'
+                    : scanVerdict.kind === 'renew'
+                      ? 'bg-amber-500 text-white'
+                      : 'bg-red-600 text-white'
+                }`}
+              >
+                {scanVerdict.kind === 'valid' ? <CheckCircle2 className="w-7 h-7" /> : <AlertTriangle className="w-7 h-7" />}
+              </span>
+            </div>
+            <p
+              className={`mt-3 text-base font-black uppercase tracking-wider ${
+                scanVerdict.kind === 'valid'
+                  ? 'text-emerald-700 dark:text-emerald-300'
+                  : scanVerdict.kind === 'renew'
+                    ? 'text-amber-700 dark:text-amber-300'
+                    : 'text-red-700 dark:text-red-300'
+              }`}
+            >
+              {scanVerdict.message}
+            </p>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">{scanVerdict.detail}</p>
+            <button
+              type="button"
+              onClick={() => { if (scanVerdictTimer.current) { window.clearTimeout(scanVerdictTimer.current); scanVerdictTimer.current = null; } setScanVerdict(null); }}
+              className={`mt-4 w-full py-2.5 text-white rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer transition-all ${
+                scanVerdict.kind === 'valid'
+                  ? 'bg-emerald-600 hover:bg-emerald-700'
+                  : scanVerdict.kind === 'renew'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-red-600 hover:bg-red-700'
+              }`}
+            >
+              {scanVerdict.kind === 'valid' ? 'Continue to form' : 'Scan again'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Keep the last rows clear of the floating scan button on desktop */}
       {activeTab === 'dashboard' && <div className="hidden lg:block h-24" aria-hidden="true" />}

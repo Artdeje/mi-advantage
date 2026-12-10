@@ -1,5 +1,23 @@
-const API_BASE = import.meta.env.VITE_API_URL || "";
+const API_BASE =
+  (typeof import.meta !== "undefined" && (import.meta as any).env?.VITE_API_URL) || "";
 const TOKEN_KEY = "mi_auth_token";
+
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs = 15000,
+): Promise<Response> {
+  if (typeof AbortController === "undefined" || init.signal) {
+    return fetch(input, init);
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export interface ApiResponse<T> {
   data: T | null;
@@ -37,39 +55,52 @@ class ApiClient {
   // Raw authenticated GET for non-table endpoints (e.g. /api/db/partners).
   async get<T>(path: string): Promise<ApiResponse<T>> {
     try {
-      const res = await fetch(`${this.baseUrl}${path}`, {
-        headers: this.authHeaders(),
-        cache: "no-store",
-      });
+      const res = await fetchWithTimeout(
+        `${this.baseUrl}${path}`,
+        { headers: this.authHeaders(), cache: "no-store" },
+        15000,
+      );
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         return { data: null, error: { message: body.error || res.statusText } };
       }
       return { data: (await res.json()) as T, error: null };
     } catch (err: any) {
-      return { data: null, error: { message: err?.message || "Request failed" } };
+      const msg =
+        err?.name === "AbortError"
+          ? "Request timed out. Check your connection and try again."
+          : err?.message || "Request failed";
+      return { data: null, error: { message: msg } };
     }
   }
 
   // Generic server endpoint call (Bearer-protected) — used for non-table
   // routes.
   async post(path: string, body?: unknown): Promise<{ ok: boolean; data: any }> {
-    const res = await fetch(`${this.baseUrl}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...this.authHeaders() },
-      body: JSON.stringify(body ?? {}),
-    });
+    const res = await fetchWithTimeout(
+      `${this.baseUrl}${path}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...this.authHeaders() },
+        body: JSON.stringify(body ?? {}),
+      },
+      30000,
+    );
     const data = await res.json().catch(() => ({}));
     return { ok: res.ok, data };
   }
 
   // --- Auth endpoints (server-side session) ---
   async login(email: string, password: string) {
-    const res = await fetch(`${this.baseUrl}/api/db/auth/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
-    });
+    const res = await fetchWithTimeout(
+      `${this.baseUrl}/api/db/auth/login`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      },
+      20000,
+    );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
       return {
@@ -87,29 +118,34 @@ class ApiClient {
 
   async logout() {
     try {
-      await fetch(`${this.baseUrl}/api/db/auth/logout`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...this.authHeaders(),
+      await fetchWithTimeout(
+        `${this.baseUrl}/api/db/auth/logout`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...this.authHeaders(),
+          },
         },
-      });
+        6000,
+      );
     } catch { /* safe */ }
     this.clearToken();
   }
 
   // Validate the stored token against the lightweight auth endpoint (no DB
   // round-trips — the heavy /api/db/test table sweep took seconds per call).
-  // Network failure returns TRUE (offline resilience): an unreachable server
-  // is not proof of an expired session.
+  // Network failure or slow mobile handshakes return TRUE (offline resilience):
+  // an unreachable server is not proof of an expired session.
   async validateSession(): Promise<boolean> {
     const token = this.getToken();
     if (!token) return false;
     try {
-      const res = await fetch(`${this.baseUrl}/api/db/auth/validate`, {
-        headers: this.authHeaders(),
-        cache: "no-store",
-      });
+      const res = await fetchWithTimeout(
+        `${this.baseUrl}/api/db/auth/validate`,
+        { headers: this.authHeaders(), cache: "no-store" },
+        6000,
+      );
       // Only treat explicit 401/403 as an expired/invalid session; transient
       // 5xx/429/proxy hiccups must not kick an active user back to /login.
       if (res.status === 401 || res.status === 403) return false;
@@ -130,11 +166,15 @@ class ApiClient {
     discount_scope?: string;
     description?: string;
   }) {
-    const res = await fetch(`${this.baseUrl}/api/db/auth/register-shop`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const res = await fetchWithTimeout(
+      `${this.baseUrl}/api/db/auth/register-shop`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      30000,
+    );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { ok: false, emailSent: false, error: body.error || "Shop registration failed" };
     return { ok: true, emailSent: Boolean(body.emailSent), error: null as string | null };
@@ -142,11 +182,15 @@ class ApiClient {
 
   // --- Public resend signup verification OTP (server-side only) ---
   async resendVerification(email: string, userType: "admin" | "shop") {
-    const res = await fetch(`${this.baseUrl}/api/db/auth/resend-verification`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, userType }),
-    });
+    const res = await fetchWithTimeout(
+      `${this.baseUrl}/api/db/auth/resend-verification`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, userType }),
+      },
+      20000,
+    );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { ok: false, error: body.error || "Could not resend verification code" };
     return { ok: true, error: null as string | null };
@@ -154,11 +198,15 @@ class ApiClient {
 
   // --- Authenticated password change (admin/manager or shop) ---
   async changePassword(currentPassword: string, newPassword: string) {
-    const res = await fetch(`${this.baseUrl}/api/db/auth/change-password`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...this.authHeaders() },
-      body: JSON.stringify({ currentPassword, newPassword }),
-    });
+    const res = await fetchWithTimeout(
+      `${this.baseUrl}/api/db/auth/change-password`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...this.authHeaders() },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      },
+      20000,
+    );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { ok: false, error: body.error || "Password change failed" };
     return { ok: true, error: null as string | null };
@@ -166,11 +214,15 @@ class ApiClient {
 
   // --- Server-side card PIN verification (returns short-lived signed pin_token) ---
   async verifyCardPin(qrCode: string, pin: string) {
-    const res = await fetch(`${this.baseUrl}/api/db/auth/verify-card-pin`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...this.authHeaders() },
-      body: JSON.stringify({ qr_code: qrCode, pin }),
-    });
+    const res = await fetchWithTimeout(
+      `${this.baseUrl}/api/db/auth/verify-card-pin`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...this.authHeaders() },
+        body: JSON.stringify({ qr_code: qrCode, pin }),
+      },
+      15000,
+    );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { valid: false, pinToken: null as string | null, error: body.error || "Incorrect PIN." };
     return { valid: true, pinToken: (body.pin_token as string) || null, error: null as string | null };
@@ -185,11 +237,15 @@ class ApiClient {
     pin?: string;
     pin_token?: string;
   }) {
-    const res = await fetch(`${this.baseUrl}/api/db/auth/guest-sale`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const res = await fetchWithTimeout(
+      `${this.baseUrl}/api/db/auth/guest-sale`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      20000,
+    );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { sale: null as any, error: body.error || "Checkout failed" };
     return { sale: body.sale as any, error: null as string | null };
@@ -343,11 +399,15 @@ class QueryBuilder {
 
     // INSERT
     if (this.operation === "insert") {
-      const res = await fetch(`${this.baseUrl}/api/db/${this.table}`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(this.body),
-      });
+      const res = await fetchWithTimeout(
+        `${this.baseUrl}/api/db/${this.table}`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify(this.body),
+        },
+        25000,
+      );
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: res.statusText }));
         return { data: null, error: { message: err.error || "Insert failed" } };
@@ -357,11 +417,15 @@ class QueryBuilder {
 
     // UPSERT
     if (this.operation === "upsert") {
-      const res = await fetch(`${this.baseUrl}/api/db/${this.table}/upsert`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(this.body),
-      });
+      const res = await fetchWithTimeout(
+        `${this.baseUrl}/api/db/${this.table}/upsert`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify(this.body),
+        },
+        25000,
+      );
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: res.statusText }));
         return { data: null, error: { message: err.error || "Upsert failed" } };
@@ -375,11 +439,15 @@ class QueryBuilder {
       if (this.inFilters.length > 0) {
         const [col, ids] = this.inFilters[0];
         if (col === "id") {
-          const res = await fetch(`${this.baseUrl}/api/db/batch-update/${this.table}`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ ids, data: this.body }),
-          });
+          const res = await fetchWithTimeout(
+            `${this.baseUrl}/api/db/batch-update/${this.table}`,
+            {
+              method: "POST",
+              headers,
+              body: JSON.stringify({ ids, data: this.body }),
+            },
+            25000,
+          );
           if (!res.ok) {
             const err = await res.json().catch(() => ({ error: res.statusText }));
             return { data: null, error: { message: err.error || "Batch update failed" } };
@@ -392,11 +460,15 @@ class QueryBuilder {
       const idFilter = this.filters.find(([op, col]) => op === "eq" && col === "id");
       if (idFilter) {
         const id = idFilter[2];
-        const res = await fetch(`${this.baseUrl}/api/db/${this.table}/${id}`, {
-          method: "PUT",
-          headers,
-          body: JSON.stringify(this.body),
-        });
+        const res = await fetchWithTimeout(
+          `${this.baseUrl}/api/db/${this.table}/${id}`,
+          {
+            method: "PUT",
+            headers,
+            body: JSON.stringify(this.body),
+          },
+          25000,
+        );
         if (!res.ok) {
           const err = await res.json().catch(() => ({ error: res.statusText }));
           return { data: null, error: { message: err.error || "Update failed" } };
@@ -411,11 +483,15 @@ class QueryBuilder {
         for (const [, col, val] of this.filters) {
           filters[col] = val;
         }
-        const res = await fetch(`${this.baseUrl}/api/db/${this.table}`, {
-          method: "PUT",
-          headers,
-          body: JSON.stringify({ data: this.body, filters }),
-        });
+        const res = await fetchWithTimeout(
+          `${this.baseUrl}/api/db/${this.table}`,
+          {
+            method: "PUT",
+            headers,
+            body: JSON.stringify({ data: this.body, filters }),
+          },
+          25000,
+        );
         if (!res.ok) {
           const err = await res.json().catch(() => ({ error: res.statusText }));
           return { data: null, error: { message: err.error || "Update failed" } };
@@ -429,10 +505,14 @@ class QueryBuilder {
       const idFilter = this.filters.find(([op, col]) => op === "eq" && col === "id");
       if (idFilter) {
         const id = idFilter[2];
-        const res = await fetch(`${this.baseUrl}/api/db/${this.table}/${id}`, {
-          method: "DELETE",
-          headers: this.getAuthHeaders(),
-        });
+        const res = await fetchWithTimeout(
+          `${this.baseUrl}/api/db/${this.table}/${id}`,
+          {
+            method: "DELETE",
+            headers: this.getAuthHeaders(),
+          },
+          20000,
+        );
         if (!res.ok) {
           const err = await res.json().catch(() => ({ error: res.statusText }));
           return { data: null, error: { message: err.error || "Delete failed" } };
@@ -483,17 +563,25 @@ class QueryBuilder {
     const qs = params.toString();
     const url = `${this.baseUrl}/api/db/${this.table}${qs ? "?" + qs : ""}`;
 
-    const res = await fetch(url, { headers: this.getAuthHeaders(), cache: "no-store" });
+    const res = await fetchWithTimeout(
+      url,
+      { headers: this.getAuthHeaders(), cache: "no-store" },
+      15000,
+    );
     if (!res.ok) {
       // A 304 (Not Modified) is not an error — the browser cache revalidated
       // the request. Re-fetch it with the cache bypassed so the caller still
       // gets the rows instead of an empty list.
       if (res.status === 304) {
         try {
-          const retry = await fetch(url, {
-            headers: { ...this.getAuthHeaders(), "Cache-Control": "no-cache" },
-            cache: "reload",
-          });
+          const retry = await fetchWithTimeout(
+            url,
+            {
+              headers: { ...this.getAuthHeaders(), "Cache-Control": "no-cache" },
+              cache: "reload",
+            },
+            15000,
+          );
           if (retry.ok) {
             const retryData = await retry.json();
             return this.singleMode

@@ -46,3 +46,60 @@ export class AdminErrorBoundary extends React.Component<ErrorBoundaryProps, Erro
     return this.props.children;
   }
 }
+
+export class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  constructor(props: ErrorBoundaryProps) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { hasError: true, error };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.error("Application render error:", error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4">
+          <div className="max-w-md w-full p-6 bg-white dark:bg-slate-900 rounded-2xl border border-red-200 dark:border-red-900 shadow-lg text-center space-y-4">
+            <div className="w-12 h-12 rounded-full bg-red-50 dark:bg-red-950/60 text-red-500 flex items-center justify-center mx-auto text-2xl">
+              ⚠
+            </div>
+            <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100">Something went wrong</h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              A temporary page error occurred. Reload to continue.
+            </p>
+            {this.state.error?.message && (
+              <pre className="text-[10px] text-left bg-slate-900 text-slate-200 p-3 rounded-lg overflow-auto max-h-32">
+                {this.state.error.message}
+              </pre>
+            )}
+            <div className="flex gap-2 justify-center">
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ hasError: false, error: null });
+                  window.location.reload();
+                }}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer"
+              >
+                Reload Page
+              </button>
+              <a
+                href="/"
+                className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold uppercase tracking-wider"
+              >
+                Home
+              </a>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}

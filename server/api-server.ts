@@ -500,6 +500,7 @@ app.get("/api/db/auth/validate", (req, res) => {
       id: req.session!.userId,
       role: req.session!.role,
       admin_role: req.session!.adminRole,
+      shop_id: req.session!.shopId,
       email: req.session!.email,
     },
   });
@@ -1593,6 +1594,7 @@ if (fs.existsSync(path.join(DIST_DIR, "index.html"))) {
   const COMPRESSIBLE_ASSET = /\.(js|mjs|css|svg|json|map|txt)$/i;
 
   app.get("/assets/:file", (req, res, next) => {
+    if (req.method !== "GET" || req.headers.range) return next();
     if (!/\bgzip\b/i.test(String(req.headers["accept-encoding"] || ""))) return next();
     const file = String(req.params.file || "");
     if (!COMPRESSIBLE_ASSET.test(file) || file.includes("..") || /[\\/]/.test(file)) {
@@ -1691,6 +1693,10 @@ const server = app.listen(PORT, "0.0.0.0", async () => {
     console.error(`MySQL: ${dbErrorMessage(err)}`);
   }
 });
+// Keep-alive longer than Render/Cloudflare ingress idle pools avoids proxy 502 resets on slow mobile links.
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
+server.requestTimeout = 30_000;
 server.on("error", (err: NodeJS.ErrnoException) => {
   if (err.code === "EADDRINUSE") {
     console.error(`Port ${PORT} already in use.`);
