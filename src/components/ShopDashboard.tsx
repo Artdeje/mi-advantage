@@ -12,6 +12,7 @@ import {
   User, Users, DollarSign, Tag, TrendingUp, History, Upload, UserCheck,
   Search, Filter, ArrowUpDown, FileText, Printer, LayoutDashboard, Settings, BarChart3,
   Mail, Lock, Eye, EyeOff, ImageIcon, XCircle, Menu, QrCode,
+  Edit, LogOut, X, ChevronRight,
 } from './AdminIcons';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
 import ThemeToggle from './ThemeToggle';
@@ -26,8 +27,8 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
   const [loading, setLoading] = useState(true);
 
   const [activeTab, setActiveTab] = useState<'dashboard' | 'sales' | 'products' | 'account'>('dashboard');
-  // Collapse the tab row behind a "Menu" toggle on small screens.
-  const [tabNavOpen, setTabNavOpen] = useState(false);
+  // Interactive bottom-navbar "More" pop-up on mobile (Settings + Logout)
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
   // Scan verdict popup — blocked verdicts carry animated warning lights and
   // never navigate; a valid scan fills the dashboard form in place.
@@ -53,7 +54,11 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
   const [profilePic, setProfilePic] = useState<string>('');
   const [dragActive, setDragActive] = useState(false);
 
-  // Account management state
+  // Account / Settings management state (forms start collapsed behind edit icons)
+  const [editingShopDetails, setEditingShopDetails] = useState(false);
+  const [editingPassword, setEditingPassword] = useState(false);
+  const [savingAccount, setSavingAccount] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
   const [accountShopName, setAccountShopName] = useState('');
   const [accountDiscount, setAccountDiscount] = useState<number | ''>('');
   const [accountEmail, setAccountEmail] = useState('');
@@ -437,6 +442,46 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
       }
     };
   }, []);
+
+  // Close mobile "More" pop-up on Escape
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [moreMenuOpen]);
+
+  const switchShopTab = (tab: 'dashboard' | 'sales' | 'products' | 'account') => {
+    setActiveTab(tab);
+    setMoreMenuOpen(false);
+    if (tab === 'account') {
+      setEditingShopDetails(false);
+      setEditingPassword(false);
+    }
+  };
+
+  const toggleShopDetailsEdit = () => {
+    setAccountMsg('');
+    if (!editingShopDetails && shopDetails) {
+      setAccountShopName(shopDetails.shop_name);
+      setAccountDiscount(shopDetails.discount_percent);
+      setAccountEmail(shopDetails.email);
+      setAccountDescription(shopDetails.description || '');
+    }
+    setEditingShopDetails((v) => !v);
+  };
+
+  const togglePasswordEdit = () => {
+    setAccountMsg('');
+    if (editingPassword) {
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+    }
+    setEditingPassword((v) => !v);
+  };
 
   // Handle Drag & Drop for Profile Image Upload
   const handleDrag = (e: React.DragEvent) => {
@@ -993,7 +1038,8 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
   const handleAccountSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setAccountMsg('');
-    if (!shopDetails) return;
+    if (!shopDetails || savingAccount) return;
+    setSavingAccount(true);
     try {
       const { error } = await db.updateShop(shopDetails.id, {
         shop_name: accountShopName,
@@ -1007,11 +1053,14 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
       } else {
         setAccountMsg('Shop details updated successfully.');
         setAccountMsgType('success');
+        setEditingShopDetails(false);
         await loadData();
       }
     } catch {
       setAccountMsg('Failed to update shop details.');
       setAccountMsgType('error');
+    } finally {
+      setSavingAccount(false);
     }
     setTimeout(() => setAccountMsg(''), 5000);
   };
@@ -1031,8 +1080,9 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
       setTimeout(() => setAccountMsg(''), 4000);
       return;
     }
-    if (!shopDetails) return;
+    if (!shopDetails || savingPassword) return;
 
+    setSavingPassword(true);
     try {
       const { success, error } = await db.changePassword(currentPassword, newPassword);
       if (!success || error) {
@@ -1044,10 +1094,13 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
         setCurrentPassword('');
         setNewPassword('');
         setConfirmPassword('');
+        setEditingPassword(false);
       }
     } catch {
       setAccountMsg('Failed to change password.');
       setAccountMsgType('error');
+    } finally {
+      setSavingPassword(false);
     }
     setTimeout(() => setAccountMsg(''), 5000);
   };
@@ -1114,19 +1167,10 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
           <div className="flex items-center gap-2 sm:gap-3 justify-center flex-wrap">
             <LiveBadge live={shopLive} />
             <ThemeToggle />
-            {onLogout && (
-              <button
-                onClick={onLogout}
-                className="px-3 sm:px-4 py-2 border border-red-200 dark:border-red-900 bg-white dark:bg-slate-900 hover:bg-red-50 dark:hover:bg-red-900/40 active:scale-95 text-red-600 dark:text-red-400 rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-sm cursor-pointer flex items-center gap-1.5"
-              >
-                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
-                <span>Logout</span>
-              </button>
-            )}
           </div>
         </div>
 
-        {/* DESKTOP TAB NAVIGATION (phones use the sticky bottom tab bar with quick Scan) */}
+        {/* DESKTOP TAB NAVIGATION (phones use the sticky bottom tab bar with More pop-up) */}
         <div className="hidden lg:block mt-6 pt-6 border-t border-slate-100 dark:border-slate-800" id="shop-tab-navigation">
           <div
             id="shop-tab-nav-items"
@@ -1136,17 +1180,14 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
               { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
               { id: 'products', label: 'Products', icon: ShoppingBag },
               { id: 'sales', label: 'Sales', icon: BarChart3 },
-              { id: 'account', label: 'Account', icon: Settings },
+              { id: 'account', label: 'Settings', icon: Settings },
             ].map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
-                  onClick={() => {
-                    setActiveTab(tab.id as any);
-                    setTabNavOpen(false);
-                  }}
+                  onClick={() => switchShopTab(tab.id as any)}
                   className={`px-4 py-2 rounded-xl text-xs font-semibold uppercase tracking-wider flex items-center gap-2 transition-all cursor-pointer ${
                     isActive
                       ? 'bg-emerald-600 text-white shadow-sm'
@@ -1761,127 +1802,258 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
             </div>
 
             <div className="space-y-6">
-              <form onSubmit={handleAccountSave} className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-6 text-slate-800 dark:text-slate-100 space-y-4">
-                <h3 className="text-base font-bold tracking-tight uppercase flex items-center gap-2">
-                  <Store className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                  Shop Details
-                </h3>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Shop Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={accountShopName}
-                    onChange={(e) => setAccountShopName(e.target.value)}
-                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Discount %</label>
-                  <input
-                    type="number"
-                    required
-                    min="0"
-                    max="100"
-                    value={accountDiscount}
-                    onChange={(e) => setAccountDiscount(e.target.value === '' ? '' : Number(e.target.value))}
-                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Email Address</label>
-                  <input
-                    type="email"
-                    required
-                    value={accountEmail}
-                    onChange={(e) => setAccountEmail(e.target.value)}
-                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Business Description (Join-page carousel)</label>
-                  <textarea
-                    rows={3}
-                    value={accountDescription}
-                    onChange={(e) => setAccountDescription(e.target.value)}
-                    placeholder="Tell shoppers what your business offers..."
-                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold resize-y"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-sm cursor-pointer"
-                >
-                  Save Shop Details
-                </button>
-              </form>
-
-              <form onSubmit={handleChangePassword} className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-6 text-slate-800 dark:text-slate-100 space-y-4">
-                <h3 className="text-base font-bold tracking-tight uppercase flex items-center gap-2">
-                  <Lock className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                  Change Password
-                </h3>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Current Password</label>
-                  <div className="relative">
-                    <Lock className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
-                    <input
-                      type={showCurrentPass ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      required
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                      className="w-full pl-11 pr-10 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                    <button type="button" onClick={() => setShowCurrentPass(!showCurrentPass)} className="absolute right-3 top-3 text-slate-400">
-                      {showCurrentPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">New Password</label>
-                  <div className="relative">
-                    <Lock className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
-                    <input
-                      type={showNewPass ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      required
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      className="w-full pl-11 pr-10 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                    <button type="button" onClick={() => setShowNewPass(!showNewPass)} className="absolute right-3 top-3 text-slate-400">
-                      {showNewPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Confirm New Password</label>
-                  <div className="relative">
-                    <Lock className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
-                    <input
-                      type="password"
-                      autoComplete="new-password"
-                      required
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="w-full pl-11 pr-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                  </div>
-                </div>
-                <button
-                  type="submit"
-                  className="w-full py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-sm cursor-pointer"
-                >
-                  Update Password
-                </button>
-              </form>
-
               {accountMsg && (
                 <div className={`p-3.5 rounded-xl text-center font-bold text-xs border ${
                   accountMsgType === 'success' ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-100 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300' : 'bg-red-50 dark:bg-red-950/50 border-red-100 dark:border-red-900 text-red-700 dark:text-red-300'
                 }`}>
                   {accountMsg}
+                </div>
+              )}
+
+              {/* SHOP DETAILS CARD (form hidden until edit icon clicked) */}
+              <div
+                id="shop-details-card"
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-6 text-slate-800 dark:text-slate-100 space-y-4"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="text-base font-bold tracking-tight uppercase flex items-center gap-2">
+                    <Store className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                    Shop Details
+                  </h3>
+                  <button
+                    id="edit-shop-details-btn"
+                    type="button"
+                    onClick={toggleShopDetailsEdit}
+                    aria-expanded={editingShopDetails}
+                    aria-label={editingShopDetails ? 'Close shop details form' : 'Edit shop details'}
+                    title={editingShopDetails ? 'Close editor' : 'Edit shop details'}
+                    className={`p-2 rounded-xl border transition-all cursor-pointer active:scale-95 flex items-center gap-1.5 text-xs font-bold ${
+                      editingShopDetails
+                        ? 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        : 'bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
+                    }`}
+                  >
+                    {editingShopDetails ? <X className="w-4 h-4" /> : <Edit className="w-4 h-4" />}
+                  </button>
+                </div>
+
+                {!editingShopDetails ? (
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-1">
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-100 dark:border-slate-800 p-3">
+                      <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Shop Name</dt>
+                      <dd className="mt-1 font-bold text-slate-800 dark:text-slate-100 truncate">
+                        {shopDetails?.shop_name || accountShopName || '—'}
+                      </dd>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-100 dark:border-slate-800 p-3">
+                      <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Discount %</dt>
+                      <dd className="mt-1 font-bold text-emerald-600 dark:text-emerald-400">
+                        {shopDetails ? `${shopDetails.discount_percent}%` : accountDiscount !== '' ? `${accountDiscount}%` : '—'}
+                      </dd>
+                    </div>
+                    <div className="sm:col-span-2 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-100 dark:border-slate-800 p-3">
+                      <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Email Address</dt>
+                      <dd className="mt-1 font-semibold text-slate-700 dark:text-slate-200 break-all">
+                        {shopDetails?.email || accountEmail || shopUser.email}
+                      </dd>
+                    </div>
+                    <div className="sm:col-span-2 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-100 dark:border-slate-800 p-3">
+                      <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Business Description</dt>
+                      <dd className="mt-1 font-medium text-slate-600 dark:text-slate-300">
+                        {(shopDetails?.description ?? accountDescription).trim() || 'Tap the edit icon to add a description.'}
+                      </dd>
+                    </div>
+                  </dl>
+                ) : (
+                  <form id="shop-details-form" onSubmit={handleAccountSave} className="space-y-4 pt-1 mi-fade-in">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Shop Name</label>
+                      <input
+                        type="text"
+                        required
+                        value={accountShopName}
+                        onChange={(e) => setAccountShopName(e.target.value)}
+                        className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Discount %</label>
+                      <input
+                        type="number"
+                        required
+                        min="0"
+                        max="100"
+                        value={accountDiscount}
+                        onChange={(e) => setAccountDiscount(e.target.value === '' ? '' : Number(e.target.value))}
+                        className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Email Address</label>
+                      <input
+                        type="email"
+                        required
+                        value={accountEmail}
+                        onChange={(e) => setAccountEmail(e.target.value)}
+                        className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Business Description (Join-page carousel)</label>
+                      <textarea
+                        rows={3}
+                        value={accountDescription}
+                        onChange={(e) => setAccountDescription(e.target.value)}
+                        placeholder="Tell shoppers what your business offers..."
+                        className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold resize-y"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={toggleShopDetailsEdit}
+                        className="px-4 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingAccount}
+                        className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-sm cursor-pointer flex items-center justify-center gap-2"
+                      >
+                        {savingAccount && <CircularLoader size="sm" inline />}
+                        <span>{savingAccount ? 'Saving…' : 'Save Shop Details'}</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              {/* CHANGE PASSWORD CARD (form hidden until edit icon clicked) */}
+              <div
+                id="shop-password-card"
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-6 text-slate-800 dark:text-slate-100 space-y-4"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="text-base font-bold tracking-tight uppercase flex items-center gap-2">
+                    <Lock className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                    Change Password
+                  </h3>
+                  <button
+                    id="edit-password-btn"
+                    type="button"
+                    onClick={togglePasswordEdit}
+                    aria-expanded={editingPassword}
+                    aria-label={editingPassword ? 'Close change password form' : 'Edit password'}
+                    title={editingPassword ? 'Close editor' : 'Change password'}
+                    className={`p-2 rounded-xl border transition-all cursor-pointer active:scale-95 flex items-center gap-1.5 text-xs font-bold ${
+                      editingPassword
+                        ? 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        : 'bg-amber-50/70 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                    }`}
+                  >
+                    {editingPassword ? <X className="w-4 h-4" /> : <Edit className="w-4 h-4" />}
+                  </button>
+                </div>
+
+                {!editingPassword ? (
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-100 dark:border-slate-800 p-3 flex items-center justify-between gap-3 text-xs">
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Store Login Password</p>
+                      <p className="mt-1 font-mono font-bold text-slate-700 dark:text-slate-200">••••••••••••</p>
+                    </div>
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 text-right">
+                      Tap the edit icon to change
+                    </span>
+                  </div>
+                ) : (
+                  <form id="shop-password-form" onSubmit={handleChangePassword} className="space-y-4 pt-1 mi-fade-in">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Current Password</label>
+                      <div className="relative">
+                        <Lock className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
+                        <input
+                          type={showCurrentPass ? 'text' : 'password'}
+                          autoComplete="current-password"
+                          required
+                          value={currentPassword}
+                          onChange={(e) => setCurrentPassword(e.target.value)}
+                          className="w-full pl-11 pr-10 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                        <button type="button" onClick={() => setShowCurrentPass(!showCurrentPass)} className="absolute right-3 top-3 text-slate-400">
+                          {showCurrentPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">New Password</label>
+                      <div className="relative">
+                        <Lock className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
+                        <input
+                          type={showNewPass ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          required
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          className="w-full pl-11 pr-10 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                        <button type="button" onClick={() => setShowNewPass(!showNewPass)} className="absolute right-3 top-3 text-slate-400">
+                          {showNewPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Confirm New Password</label>
+                      <div className="relative">
+                        <Lock className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          required
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          className="w-full pl-11 pr-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={togglePasswordEdit}
+                        className="px-4 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingPassword}
+                        className="flex-1 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all shadow-sm cursor-pointer flex items-center justify-center gap-2"
+                      >
+                        {savingPassword && <CircularLoader size="sm" inline />}
+                        <span>{savingPassword ? 'Updating…' : 'Update Password'}</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              {onLogout && (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-5 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-100">Session</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      Signed in as {shopUser.email}
+                    </p>
+                  </div>
+                  <button
+                    id="settings-logout-btn"
+                    type="button"
+                    onClick={onLogout}
+                    className="shrink-0 px-4 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 active:scale-95 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900 text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-2"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>Logout</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -2173,7 +2345,124 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
         </button>
       )}
 
-      {/* MOBILE STICKY BOTTOM NAVIGATION BAR (one-tap Scan from every tab) */}
+      {/* INTERACTIVE MOBILE "MORE" POP-UP MENU (Settings + Logout) */}
+      {moreMenuOpen && (
+        <div
+          id="shop-mobile-more-popup"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Shop settings and account actions"
+          className="lg:hidden fixed inset-0 z-40 flex items-end justify-center"
+        >
+          <div
+            className="absolute inset-0 bg-slate-950/60 backdrop-blur-[3px] mi-fade-in"
+            onClick={() => setMoreMenuOpen(false)}
+          />
+          <div className="relative z-10 w-full max-w-md mx-2.5 mb-[4.75rem] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl overflow-hidden mi-sheet-up">
+            {/* Drag handle + shop header */}
+            <div className="pt-2.5 px-4 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="w-10 h-1 rounded-full bg-slate-200 dark:bg-slate-700 mx-auto mb-3" />
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 overflow-hidden flex items-center justify-center shrink-0">
+                  {profilePic ? (
+                    <img src={profilePic} alt="Shop logo" className="w-full h-full object-cover" />
+                  ) : (
+                    <Store className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                  )}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                      {shopDetails?.shop_name || 'Partner Shop'}
+                    </p>
+                    {shopDetails && (
+                      <span className="shrink-0 px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                        {shopDetails.discount_percent}% OFF
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    {shopUser.email}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMoreMenuOpen(false)}
+                  aria-label="Close more menu"
+                  className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 active:scale-95 transition-all cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Settings + Logout options */}
+            <div className="p-3.5 space-y-3">
+              <div>
+                <p className="px-1 mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                  Store Menu
+                </p>
+                <button
+                  id="shop-more-settings-btn"
+                  type="button"
+                  onClick={() => switchShopTab('account')}
+                  className={`mi-touch-card w-full text-left p-3.5 rounded-2xl border transition-all active:scale-[0.98] cursor-pointer flex items-center gap-3 ${
+                    activeTab === 'account'
+                      ? 'bg-emerald-600 border-emerald-600 text-white shadow-md shadow-emerald-600/20'
+                      : 'bg-slate-50/80 dark:bg-slate-950/60 border-slate-200/80 dark:border-slate-800 text-slate-800 dark:text-slate-100 hover:border-emerald-300 dark:hover:border-emerald-700'
+                  }`}
+                >
+                  <span
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      activeTab === 'account'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-emerald-600 dark:text-emerald-400 shadow-2xs'
+                    }`}
+                  >
+                    <Settings className="w-4 h-4" />
+                  </span>
+                  <div className="flex-1 min-w-0">
+                    <span className="block text-xs font-bold leading-tight">Settings</span>
+                    <span
+                      className={`block text-[11px] leading-snug mt-0.5 truncate ${
+                        activeTab === 'account' ? 'text-emerald-50' : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      Profile picture, shop details &amp; password
+                    </span>
+                  </div>
+                  {activeTab === 'account' ? (
+                    <span className="px-2 py-0.5 rounded-full bg-white/20 text-white text-[9px] font-bold uppercase tracking-wider shrink-0">
+                      Active
+                    </span>
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                  )}
+                </button>
+              </div>
+
+              {onLogout && (
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    id="shop-more-logout-btn"
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onLogout();
+                    }}
+                    className="w-full py-2.5 px-4 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 active:scale-[0.98] text-red-600 dark:text-red-400 rounded-2xl text-xs font-bold uppercase tracking-wider border border-red-200 dark:border-red-900 cursor-pointer flex items-center justify-center gap-2 transition-all"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>Logout</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MOBILE STICKY BOTTOM NAVIGATION BAR (one-tap Scan + More holding Settings & Logout) */}
       <nav
         aria-label="Shop mobile navigation"
         id="shop-mobile-bottom-nav"
@@ -2185,15 +2474,13 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
             { id: 'products', label: 'Products', icon: ShoppingBag },
           ].map((tab) => {
             const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
+            const isActive = !moreMenuOpen && activeTab === tab.id;
             return (
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => {
-                  setActiveTab(tab.id as any);
-                  setTabNavOpen(false);
-                }}
+                onClick={() => switchShopTab(tab.id as any)}
+                aria-current={isActive ? 'page' : undefined}
                 className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-bold active:scale-95 transition-all cursor-pointer ${
                   isActive
                     ? 'text-emerald-600 dark:text-emerald-400'
@@ -2209,7 +2496,10 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
           {/* Raised center Quick Scan action */}
           <button
             type="button"
-            onClick={() => setScanModalOpen(true)}
+            onClick={() => {
+              setMoreMenuOpen(false);
+              setScanModalOpen(true);
+            }}
             aria-label="Scan member QR card"
             className="flex flex-col items-center justify-center -mt-5 pb-1 cursor-pointer active:scale-95 transition-transform"
           >
@@ -2221,31 +2511,43 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
             </span>
           </button>
 
-          {[
-            { id: 'sales', label: 'Sales', icon: BarChart3 },
-            { id: 'account', label: 'Account', icon: Settings },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setActiveTab(tab.id as any);
-                  setTabNavOpen(false);
-                }}
-                className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-bold active:scale-95 transition-all cursor-pointer ${
-                  isActive
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <Icon className="w-5 h-5" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
+          {/* Sales tab */}
+          <button
+            type="button"
+            onClick={() => switchShopTab('sales')}
+            aria-current={!moreMenuOpen && activeTab === 'sales' ? 'page' : undefined}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-bold active:scale-95 transition-all cursor-pointer ${
+              !moreMenuOpen && activeTab === 'sales'
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <BarChart3 className="w-5 h-5" />
+            <span>Sales</span>
+          </button>
+
+          {/* More menu button (holds Settings and Logout) */}
+          <button
+            id="shop-mobile-more-btn"
+            type="button"
+            onClick={() => setMoreMenuOpen((v) => !v)}
+            aria-expanded={moreMenuOpen}
+            aria-controls="shop-mobile-more-popup"
+            aria-label={moreMenuOpen ? 'Close more menu' : 'Open more menu'}
+            className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-bold active:scale-95 transition-all cursor-pointer ${
+              moreMenuOpen || activeTab === 'account'
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <span className="relative inline-flex items-center justify-center">
+              {moreMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              {!moreMenuOpen && activeTab === 'account' && (
+                <span className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-emerald-500" />
+              )}
+            </span>
+            <span>More</span>
+          </button>
         </div>
       </nav>
 
