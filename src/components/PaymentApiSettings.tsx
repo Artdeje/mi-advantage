@@ -190,6 +190,17 @@ function formatPhone(phone: string, method?: string): string {
   return clean.startsWith("+") ? clean : `+${clean}`;
 }
 
+const hasLiveWalletBalance = (s: PaymentFinancialSummary | null | undefined): boolean =>
+  s?.wallet_balance_rwf !== null && s?.wallet_balance_rwf !== undefined;
+
+const getPaidToApiServicesRwf = (s: PaymentFinancialSummary | null | undefined): number => {
+  if (!s) return 0;
+  if (hasLiveWalletBalance(s)) {
+    return Math.round(((s.total_collected_rwf ?? 0) - Number(s.wallet_balance_rwf)) * 100) / 100;
+  }
+  return s.total_paid_via_api_rwf ?? 0;
+};
+
 export default function PaymentApiSettings() {
   const [apis, setApis] = useState<PaymentApiEntry[]>([]);
   const [summary, setSummary] = useState<PaymentFinancialSummary | null>(null);
@@ -234,6 +245,7 @@ export default function PaymentApiSettings() {
   // Online PDF View state
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
   const pdfBlobUrlRef = useRef<string | null>(null);
+  const lastLedgerTotalsRef = useRef<{ collected: number; payouts: number; apiId: string } | null>(null);
 
   const callbackUrl =
     typeof window !== "undefined"
@@ -298,17 +310,41 @@ export default function PaymentApiSettings() {
 
         const sumJson = await sumRes.json().catch(() => ({}));
         if (sumRes.ok && sumJson.summary) {
+          const nextSummary: PaymentFinancialSummary = sumJson.summary;
+          const prevTotals = lastLedgerTotalsRef.current;
+          const nextTotals = {
+            collected: nextSummary.total_collected_rwf ?? 0,
+            payouts: nextSummary.total_payouts_rwf ?? 0,
+            apiId: nextSummary.active_api?.id || "",
+          };
+          const ledgerChanged =
+            prevTotals !== null &&
+            (prevTotals.collected !== nextTotals.collected ||
+              prevTotals.payouts !== nextTotals.payouts ||
+              prevTotals.apiId !== nextTotals.apiId);
+          lastLedgerTotalsRef.current = nextTotals;
+
           setSummary((prev) => {
-            const next: PaymentFinancialSummary = sumJson.summary;
             // Preserve previously fetched live wallet balance during silent 2s polls
             const resolvedWallet =
-              next.wallet_balance_rwf !== null
-                ? next.wallet_balance_rwf
+              nextSummary.wallet_balance_rwf !== null
+                ? nextSummary.wallet_balance_rwf
                 : wallet
                   ? null
                   : (prev?.wallet_balance_rwf ?? null);
-            return { ...next, wallet_balance_rwf: resolvedWallet };
+            const resolvedPaid =
+              resolvedWallet !== null && resolvedWallet !== undefined
+                ? Math.round(((nextSummary.total_collected_rwf ?? 0) - resolvedWallet) * 100) / 100
+                : nextSummary.total_paid_via_api_rwf;
+            return {
+              ...nextSummary,
+              wallet_balance_rwf: resolvedWallet,
+              total_paid_via_api_rwf: resolvedPaid,
+            };
           });
+          if (ledgerChanged && !wallet) {
+            void loadAll({ silent: true, wallet: true });
+          }
           if (Array.isArray(sumJson.recent_payouts)) {
             setPayouts((prev) => {
               const keyOf = (rows: PayoutRecord[]) =>
@@ -541,7 +577,16 @@ export default function PaymentApiSettings() {
       setRowTestTarget({ id: api.id, name: api.name });
       setTestResult(out);
       if (out.ok && out.rwaBalance !== null && out.rwaBalance !== undefined && api.isActive) {
-        setSummary((prev) => (prev ? { ...prev, wallet_balance_rwf: Number(out.rwaBalance) } : prev));
+        setSummary((prev) => {
+          if (!prev) return prev;
+          const nextWallet = Number(out.rwaBalance);
+          return {
+            ...prev,
+            wallet_balance_rwf: nextWallet,
+            total_paid_via_api_rwf:
+              Math.round(((prev.total_collected_rwf ?? 0) - nextWallet) * 100) / 100,
+          };
+        });
       }
     } catch (e: any) {
       setNotice({ type: "err", text: e?.message || "Network error testing API." });
@@ -701,8 +746,10 @@ export default function PaymentApiSettings() {
         ],
         [
           "Paid to API / Services",
-          `API Payouts: ${(s?.api_payouts_rwf || 0).toLocaleString()} | Fee (${s?.fee_percent || 0}%): ${(s?.api_service_fees_rwf || 0).toLocaleString()}`,
-          `${(s?.total_paid_via_api_rwf || 0).toLocaleString()} RWF`,
+          hasLiveWalletBalance(s)
+            ? `Collected (${(s?.total_collected_rwf || 0).toLocaleString()}) - Balance (${Number(s?.wallet_balance_rwf).toLocaleString()}) | Payouts: ${(s?.api_payouts_rwf || 0).toLocaleString()}`
+            : `API Payouts: ${(s?.api_payouts_rwf || 0).toLocaleString()} | Fee (${s?.fee_percent || 0}%): ${(s?.api_service_fees_rwf || 0).toLocaleString()}`,
+          `${getPaidToApiServicesRwf(s).toLocaleString()} RWF`,
         ],
         [
           "Current Balance",
@@ -914,15 +961,29 @@ export default function PaymentApiSettings() {
               <ArrowUpRight className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
             </div>
             <div className="text-xl font-black text-slate-900 dark:text-white" id="kpi-paid-api-amount">
-              {(summary?.total_paid_via_api_rwf ?? 0).toLocaleString()} RWF
+              {getPaidToApiServicesRwf(summary).toLocaleString()} RWF
             </div>
             <div className="flex flex-wrap gap-1.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
-              <span className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                Payouts: {(summary?.api_payouts_rwf ?? 0).toLocaleString()}
-              </span>
-              <span className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                Fee ({summary?.fee_percent ?? 0}%): {(summary?.api_service_fees_rwf ?? 0).toLocaleString()}
-              </span>
+              {hasLiveWalletBalance(summary) ? (
+                <>
+                  <span className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    {(summary?.total_collected_rwf ?? 0).toLocaleString()} −{" "}
+                    {Number(summary?.wallet_balance_rwf).toLocaleString()}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    Payouts: {(summary?.api_payouts_rwf ?? 0).toLocaleString()}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    Payouts: {(summary?.api_payouts_rwf ?? 0).toLocaleString()}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    Fee ({summary?.fee_percent ?? 0}%): {(summary?.api_service_fees_rwf ?? 0).toLocaleString()}
+                  </span>
+                </>
+              )}
             </div>
           </div>
 

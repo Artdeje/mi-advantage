@@ -1265,9 +1265,7 @@ export function registerReferralRoutes(app: Express) {
       const apiPayoutsCount = Number(pay.api_payouts_count) || 0;
 
       const apiServiceFeesRwf = Math.round((pawapayCollectedRwf + apiPayoutsRwf) * (feePercent / 100));
-      const totalPaidViaApiRwf = apiPayoutsRwf + apiServiceFeesRwf;
-      const currentBalanceRwf = totalCollectedRwf - totalPaidViaApiRwf - cashPayoutsRwf;
-      const apiNetBalanceRwf = pawapayCollectedRwf - totalPaidViaApiRwf;
+      const configuredPaidViaApiRwf = apiPayoutsRwf + apiServiceFeesRwf;
 
       let walletBalanceRwf: number | null = null;
       const includeWallet = req.query.wallet === "1" || req.query.wallet === "true";
@@ -1278,6 +1276,16 @@ export function registerReferralRoutes(app: Express) {
           walletBalanceRwf = Number(rwa.balance);
         }
       }
+
+      const totalPaidViaApiRwf =
+        walletBalanceRwf !== null
+          ? Math.round((totalCollectedRwf - walletBalanceRwf) * 100) / 100
+          : configuredPaidViaApiRwf;
+      const currentBalanceRwf =
+        walletBalanceRwf !== null
+          ? walletBalanceRwf
+          : totalCollectedRwf - totalPaidViaApiRwf - cashPayoutsRwf;
+      const apiNetBalanceRwf = pawapayCollectedRwf - totalPaidViaApiRwf;
 
       res.json({
         summary: {
