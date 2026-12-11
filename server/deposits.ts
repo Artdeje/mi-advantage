@@ -862,7 +862,7 @@ export function registerDepositRoutes(app: Express) {
       }
       if (!cfg.depositsConfigured) {
         res.status(503).json({
-          error: "PawaPay card deposits are not enabled. Configure a token and enable deposits under Settings → Payment API, or choose CASH.",
+          error: "PawaPay card deposits are not enabled. Configure a token and enable deposits under Payments, or choose CASH.",
         });
         return;
       }
@@ -911,7 +911,7 @@ export function registerDepositRoutes(app: Express) {
       }
       if (cap.minAmount !== undefined && amountRwf < cap.minAmount) {
         res.status(400).json({
-          error: `Configured card fee (${amountRwf.toLocaleString()} RWF) is below ${cap.displayName}'s minimum of ${cap.minAmount.toLocaleString()} RWF. Adjust it under Settings → Payment API.`,
+          error: `Configured card fee (${amountRwf.toLocaleString()} RWF) is below ${cap.displayName}'s minimum of ${cap.minAmount.toLocaleString()} RWF. Adjust it under Payments.`,
         });
         return;
       }
@@ -1176,7 +1176,7 @@ export function registerDepositRoutes(app: Express) {
       if (row.status !== "processing" || !row.pawapay_id) { res.json({ ok: true, status: row.status }); return; }
       const cfg = await loadPawapayConfig();
       if (!hasActivePawapayToken(cfg)) {
-        res.status(503).json({ error: "PawaPay is not configured under Settings → Payment API." });
+        res.status(503).json({ error: "PawaPay is not configured under Payments." });
         return;
       }
       const applied = await applyDepositStatus(row, await checkDepositStatus(String(row.pawapay_id)));

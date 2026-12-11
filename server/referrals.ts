@@ -25,6 +25,11 @@ import {
   loadPawapayConfig,
   savePawapaySettings,
   clearPawapayToken,
+  listPaymentApis,
+  savePaymentApiEntry,
+  activatePaymentApi,
+  clearPaymentApiToken,
+  deletePaymentApi,
   testPawapayConnection,
   hasActivePawapayToken,
   normalizePawapayEnv,
@@ -36,7 +41,7 @@ import {
   getWalletBalances,
   fetchRwandaCapabilities,
 } from "./pawapay";
-import { handleDepositCallback, invalidateDepositProviderCache } from "./deposits";
+import { ensureDepositSchema, handleDepositCallback, invalidateDepositProviderCache } from "./deposits";
 
 const referralPinIpLimit = createRateLimiter({ windowMs: 60_000, max: 15 });
 const referralPollIpLimit = createRateLimiter({ windowMs: 60_000, max: 120 });
@@ -926,7 +931,7 @@ export function registerReferralRoutes(app: Express) {
 
   // ---- Admin / Super Admin only: Payment API settings (PawaPay v2) ----
   app.get("/api/db/settings/payment", async (req, res) => {
-    if (!requireAdminOnly(req, res, "Only administrators can view Payment API settings.")) return;
+    if (!requireAdminOnly(req, res, "Only administrators can view Payment settings.")) return;
     try {
       const cfg = await loadPawapayConfig(true);
       res.json(cfg);
@@ -934,7 +939,7 @@ export function registerReferralRoutes(app: Express) {
   });
 
   app.put("/api/db/settings/payment", async (req, res) => {
-    if (!requireAdminOnly(req, res, "Only administrators can update Payment API settings.")) return;
+    if (!requireAdminOnly(req, res, "Only administrators can update Payment settings.")) return;
     const rl = paymentSettingsLimit.check(clientIpOf(req));
     if (!rl.allowed) {
       res.status(429).json({ error: `Too many requests. Try again in ${rl.retryAfterSec}s.` });
@@ -953,16 +958,23 @@ export function registerReferralRoutes(app: Express) {
         req.body?.subscription_fee_rwf !== undefined && req.body?.subscription_fee_rwf !== ""
           ? Number(req.body.subscription_fee_rwf)
           : undefined;
+      const feePercent =
+        req.body?.fee_percent !== undefined && req.body?.fee_percent !== ""
+          ? Number(req.body.fee_percent)
+          : undefined;
+      const name = typeof req.body?.name === "string" ? req.body.name : undefined;
       const depositMessage =
         typeof req.body?.deposit_message === "string" ? req.body.deposit_message : undefined;
       const apiToken = typeof req.body?.api_token === "string" ? req.body.api_token : undefined;
       const customerMessage = typeof req.body?.customer_message === "string" ? req.body.customer_message : undefined;
       const actor = staffActor(req);
       const { config, tokenUpdated } = await savePawapaySettings({
+        name,
         env: normalizePawapayEnv(rawEnv),
         enabled,
         depositsEnabled,
         subscriptionFeeRwf,
+        feePercent,
         depositMessage,
         apiToken,
         customerMessage,
@@ -1015,12 +1027,287 @@ export function registerReferralRoutes(app: Express) {
         return;
       }
       const apiToken = typeof req.body?.api_token === "string" && req.body.api_token.trim() ? req.body.api_token : undefined;
+      const apiId = typeof req.body?.api_id === "string" && req.body.api_id.trim() ? req.body.api_id.trim() : undefined;
       const result = await testPawapayConnection({
+        apiId,
         apiToken,
         env: rawEnv ? normalizePawapayEnv(rawEnv) : undefined,
       });
       res.json(result);
     } catch (err: any) { pawapayFail(res, err); }
+  });
+
+  // ---- Named Payment APIs registry (table + modal CRUD) ----
+  app.get("/api/db/settings/payment/apis", async (req, res) => {
+    if (!requireAdminOnly(req, res, "Only administrators can view Payment APIs.")) return;
+    try {
+      const apis = await listPaymentApis();
+      res.json({ apis });
+    } catch (err: any) { fail(res, err); }
+  });
+
+  app.post("/api/db/settings/payment/apis", async (req, res) => {
+    if (!requireAdminOnly(req, res, "Only administrators can add Payment APIs.")) return;
+    const rl = paymentSettingsLimit.check(clientIpOf(req));
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Too many requests. Try again in ${rl.retryAfterSec}s.` });
+      return;
+    }
+    try {
+      const rawEnv = String(req.body?.env || "").trim().toLowerCase();
+      if (rawEnv !== "sandbox" && rawEnv !== "live") {
+        res.status(400).json({ error: "Environment must be either 'sandbox' or 'live'." });
+        return;
+      }
+      const actor = staffActor(req);
+      const { entry, config, tokenUpdated } = await savePaymentApiEntry({
+        name: typeof req.body?.name === "string" ? req.body.name : "",
+        env: normalizePawapayEnv(rawEnv),
+        enabled: req.body?.enabled !== false,
+        depositsEnabled:
+          typeof req.body?.deposits_enabled === "boolean" ? req.body.deposits_enabled : true,
+        subscriptionFeeRwf:
+          req.body?.subscription_fee_rwf !== undefined && req.body?.subscription_fee_rwf !== ""
+            ? Number(req.body.subscription_fee_rwf)
+            : undefined,
+        feePercent:
+          req.body?.fee_percent !== undefined && req.body?.fee_percent !== ""
+            ? Number(req.body.fee_percent)
+            : 0,
+        depositMessage:
+          typeof req.body?.deposit_message === "string" ? req.body.deposit_message : undefined,
+        apiToken: typeof req.body?.api_token === "string" ? req.body.api_token : undefined,
+        customerMessage:
+          typeof req.body?.customer_message === "string" ? req.body.customer_message : undefined,
+        isActive: req.body?.is_active === true,
+        updatedBy: actor.label,
+      });
+      invalidateDepositProviderCache();
+      await audit(
+        "Payment API Added",
+        "Admin",
+        actor.email,
+        `Added Payment API "${entry.name}" (${entry.env}, fee=${entry.feePercent}%, active=${entry.isActive ? "yes" : "no"}) — by ${actor.label}.`,
+      );
+      res.status(201).json({ ok: true, api: entry, tokenUpdated, settings: config });
+    } catch (err: any) { pawapayFail(res, err); }
+  });
+
+  app.put("/api/db/settings/payment/apis/:id", async (req, res) => {
+    if (!requireAdminOnly(req, res, "Only administrators can update Payment APIs.")) return;
+    const rl = paymentSettingsLimit.check(clientIpOf(req));
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Too many requests. Try again in ${rl.retryAfterSec}s.` });
+      return;
+    }
+    try {
+      const rawEnv = String(req.body?.env || "").trim().toLowerCase();
+      if (rawEnv !== "sandbox" && rawEnv !== "live") {
+        res.status(400).json({ error: "Environment must be either 'sandbox' or 'live'." });
+        return;
+      }
+      const actor = staffActor(req);
+      const { entry, config, tokenUpdated } = await savePaymentApiEntry({
+        id: String(req.params.id || "").trim(),
+        name: typeof req.body?.name === "string" ? req.body.name : undefined,
+        env: normalizePawapayEnv(rawEnv),
+        enabled: req.body?.enabled !== false,
+        depositsEnabled:
+          typeof req.body?.deposits_enabled === "boolean" ? req.body.deposits_enabled : undefined,
+        subscriptionFeeRwf:
+          req.body?.subscription_fee_rwf !== undefined && req.body?.subscription_fee_rwf !== ""
+            ? Number(req.body.subscription_fee_rwf)
+            : undefined,
+        feePercent:
+          req.body?.fee_percent !== undefined && req.body?.fee_percent !== ""
+            ? Number(req.body.fee_percent)
+            : undefined,
+        depositMessage:
+          typeof req.body?.deposit_message === "string" ? req.body.deposit_message : undefined,
+        apiToken: typeof req.body?.api_token === "string" ? req.body.api_token : undefined,
+        customerMessage:
+          typeof req.body?.customer_message === "string" ? req.body.customer_message : undefined,
+        isActive: typeof req.body?.is_active === "boolean" ? req.body.is_active : undefined,
+        updatedBy: actor.label,
+      });
+      invalidateDepositProviderCache();
+      await audit(
+        "Payment API Updated",
+        "Admin",
+        actor.email,
+        `Updated Payment API "${entry.name}" (${entry.env}, fee=${entry.feePercent}%, cardFee=${entry.subscriptionFeeRwf} RWF, token=${tokenUpdated ? `updated (${entry.tokenHint})` : "unchanged"}, active=${entry.isActive ? "yes" : "no"}) — by ${actor.label}.`,
+      );
+      res.json({ ok: true, api: entry, tokenUpdated, settings: config });
+    } catch (err: any) { pawapayFail(res, err); }
+  });
+
+  app.post("/api/db/settings/payment/apis/:id/activate", async (req, res) => {
+    if (!requireAdminOnly(req, res, "Only administrators can switch active Payment APIs.")) return;
+    try {
+      const actor = staffActor(req);
+      const api = await activatePaymentApi(String(req.params.id || "").trim(), actor.label);
+      invalidateDepositProviderCache();
+      await audit(
+        "Payment API Activated",
+        "Admin",
+        actor.email,
+        `Switched active Payment API to "${api.name}" (${api.env}) — by ${actor.label}.`,
+      );
+      res.json({ ok: true, api });
+    } catch (err: any) { pawapayFail(res, err); }
+  });
+
+  app.post("/api/db/settings/payment/apis/:id/test", async (req, res) => {
+    if (!requireAdminOnly(req, res, "Only administrators can test Payment APIs.")) return;
+    const rl = paymentSettingsLimit.check(clientIpOf(req));
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Too many requests. Try again in ${rl.retryAfterSec}s.` });
+      return;
+    }
+    try {
+      const rawEnv = typeof req.body?.env === "string" && req.body.env.trim() ? req.body.env.trim().toLowerCase() : undefined;
+      if (rawEnv && rawEnv !== "sandbox" && rawEnv !== "live") {
+        res.status(400).json({ error: "Environment must be either 'sandbox' or 'live'." });
+        return;
+      }
+      const apiToken = typeof req.body?.api_token === "string" && req.body.api_token.trim() ? req.body.api_token : undefined;
+      const result = await testPawapayConnection({
+        apiId: String(req.params.id || "").trim(),
+        apiToken,
+        env: rawEnv ? normalizePawapayEnv(rawEnv) : undefined,
+      });
+      res.json(result);
+    } catch (err: any) { pawapayFail(res, err); }
+  });
+
+  app.delete("/api/db/settings/payment/apis/:id/token", async (req, res) => {
+    if (!requireAdminOnly(req, res, "Only administrators can remove Payment API credentials.")) return;
+    try {
+      const actor = staffActor(req);
+      const api = await clearPaymentApiToken(String(req.params.id || "").trim(), actor.label);
+      invalidateDepositProviderCache();
+      await audit(
+        "Payment API Token Removed",
+        "Admin",
+        actor.email,
+        `Cleared token for Payment API "${api.name}" — by ${actor.label}.`,
+      );
+      res.json({ ok: true, api });
+    } catch (err: any) { pawapayFail(res, err); }
+  });
+
+  app.delete("/api/db/settings/payment/apis/:id", async (req, res) => {
+    if (!requireAdminOnly(req, res, "Only administrators can delete Payment APIs.")) return;
+    try {
+      const actor = staffActor(req);
+      const deleted = await deletePaymentApi(String(req.params.id || "").trim());
+      invalidateDepositProviderCache();
+      await audit(
+        "Payment API Deleted",
+        "Admin",
+        actor.email,
+        `Deleted Payment API "${deleted.name}" (${deleted.deletedId}) — by ${actor.label}.`,
+      );
+      res.json({ ok: true, ...deleted });
+    } catch (err: any) { pawapayFail(res, err); }
+  });
+
+  // ---- Admin-only: Financial Mini Dashboard Summary (Collected cards, API payouts/fees, Current & Wallet balance) ----
+  app.get("/api/db/settings/payment/summary", async (req, res) => {
+    if (!requireAdminOnly(req, res, "Only administrators can view Payment financials.")) return;
+    try {
+      await Promise.all([ensureDepositSchema(), ensurePayoutSchema()]);
+      const cfg = await loadPawapayConfig(true);
+      const feePercent = Math.min(100, Math.max(0, Number(cfg.feePercent) || 0));
+
+      const [depAggRows]: any = await poolQuery(
+        `SELECT
+           COALESCE(SUM(CASE WHEN status = 'completed' THEN amount_rwf ELSE 0 END), 0) AS total_collected_rwf,
+           COALESCE(SUM(CASE WHEN status = 'completed' AND COALESCE(payment_method, 'pawapay') <> 'cash' THEN amount_rwf ELSE 0 END), 0) AS pawapay_collected_rwf,
+           COALESCE(SUM(CASE WHEN status = 'completed' AND payment_method = 'cash' THEN amount_rwf ELSE 0 END), 0) AS cash_collected_rwf,
+           COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0) AS cards_sold_count,
+           COALESCE(SUM(CASE WHEN status = 'processing' THEN 1 ELSE 0 END), 0) AS processing_deposits_count,
+           COALESCE(SUM(CASE WHEN status = 'processing' THEN amount_rwf ELSE 0 END), 0) AS processing_deposits_rwf
+         FROM subscription_deposits`,
+      );
+
+      const [payAggRows]: any = await poolQuery(
+        `SELECT
+           COALESCE(SUM(CASE WHEN status = 'completed' THEN amount_rwf ELSE 0 END), 0) AS total_payouts_rwf,
+           COALESCE(SUM(CASE WHEN status = 'completed' AND LOWER(COALESCE(method, '')) = 'pawapay' THEN amount_rwf ELSE 0 END), 0) AS api_payouts_rwf,
+           COALESCE(SUM(CASE WHEN status = 'completed' AND LOWER(COALESCE(method, '')) <> 'pawapay' THEN amount_rwf ELSE 0 END), 0) AS cash_payouts_rwf,
+           COALESCE(SUM(CASE WHEN status = 'completed' AND LOWER(COALESCE(method, '')) = 'pawapay' THEN 1 ELSE 0 END), 0) AS api_payouts_count
+         FROM referral_payouts`,
+      );
+
+      const [recentPayoutRows]: any = await poolQuery(
+        `SELECT p.id, p.referrer_id, p.credits, p.amount_rwf, p.method, p.reference, p.status,
+                p.provider, p.phone, p.provider_txn_id, p.paid_by, p.created_at,
+                c.name AS referrer_name, c.qr_code AS referrer_code
+           FROM referral_payouts p
+           LEFT JOIN customers c ON c.id = p.referrer_id
+          ORDER BY p.created_at DESC
+          LIMIT 30`,
+      );
+
+      const dep = depAggRows?.[0] || {};
+      const pay = payAggRows?.[0] || {};
+      const totalCollectedRwf = Number(dep.total_collected_rwf) || 0;
+      const pawapayCollectedRwf = Number(dep.pawapay_collected_rwf) || 0;
+      const cashCollectedRwf = Number(dep.cash_collected_rwf) || 0;
+      const cardsSoldCount = Number(dep.cards_sold_count) || 0;
+      const processingDepositsCount = Number(dep.processing_deposits_count) || 0;
+      const processingDepositsRwf = Number(dep.processing_deposits_rwf) || 0;
+
+      const totalPayoutsRwf = Number(pay.total_payouts_rwf) || 0;
+      const apiPayoutsRwf = Number(pay.api_payouts_rwf) || 0;
+      const cashPayoutsRwf = Number(pay.cash_payouts_rwf) || 0;
+      const apiPayoutsCount = Number(pay.api_payouts_count) || 0;
+
+      const apiServiceFeesRwf = Math.round((pawapayCollectedRwf + apiPayoutsRwf) * (feePercent / 100));
+      const totalPaidViaApiRwf = apiPayoutsRwf + apiServiceFeesRwf;
+      const currentBalanceRwf = totalCollectedRwf - totalPaidViaApiRwf - cashPayoutsRwf;
+      const apiNetBalanceRwf = pawapayCollectedRwf - totalPaidViaApiRwf;
+
+      let walletBalanceRwf: number | null = null;
+      const includeWallet = req.query.wallet === "1" || req.query.wallet === "true";
+      if (includeWallet && hasActivePawapayToken(cfg)) {
+        const balances = await getWalletBalances({ allowPaused: true }).catch(() => []);
+        const rwa = balances.find((b) => b.country === "RWA" && b.currency === "RWF");
+        if (rwa && Number.isFinite(Number(rwa.balance))) {
+          walletBalanceRwf = Number(rwa.balance);
+        }
+      }
+
+      res.json({
+        summary: {
+          total_collected_rwf: totalCollectedRwf,
+          pawapay_collected_rwf: pawapayCollectedRwf,
+          cash_collected_rwf: cashCollectedRwf,
+          cards_sold_count: cardsSoldCount,
+          processing_deposits_count: processingDepositsCount,
+          processing_deposits_rwf: processingDepositsRwf,
+          api_payouts_rwf: apiPayoutsRwf,
+          cash_payouts_rwf: cashPayoutsRwf,
+          total_payouts_rwf: totalPayoutsRwf,
+          api_payouts_count: apiPayoutsCount,
+          fee_percent: feePercent,
+          api_service_fees_rwf: apiServiceFeesRwf,
+          total_paid_via_api_rwf: totalPaidViaApiRwf,
+          current_balance_rwf: currentBalanceRwf,
+          api_net_balance_rwf: apiNetBalanceRwf,
+          wallet_balance_rwf: walletBalanceRwf,
+          active_api: {
+            id: cfg.id || "pawapay",
+            name: cfg.name || (cfg.env === "live" ? "PawaPay Live" : "PawaPay Sandbox"),
+            env: cfg.env,
+            fee_percent: feePercent,
+            configured: cfg.configured || cfg.depositsConfigured,
+          },
+        },
+        recent_payouts: recentPayoutRows || [],
+      });
+    } catch (err: any) { fail(res, err); }
   });
 
   // ---- PawaPay: connection status (configured? sandbox/live? providers? wallet balance) ----
@@ -1092,7 +1379,7 @@ export function registerReferralRoutes(app: Express) {
     try {
       const cfg = await loadPawapayConfig();
       if (!cfg.configured) {
-        res.status(503).json({ error: cfg.enabled ? "PawaPay is not configured. Add your API token under Settings → Payment API." : "PawaPay payouts are currently paused under Settings → Payment API." });
+        res.status(503).json({ error: cfg.enabled ? "PawaPay is not configured. Add your API token under Payments." : "PawaPay payouts are currently paused under Payments." });
         return;
       }
       const phone = normalizeRwandaMsisdn(req.body?.phone);
@@ -1112,8 +1399,8 @@ export function registerReferralRoutes(app: Express) {
     if (!cfg || !cfg.configured) {
       res.status(503).json({
         error: cfg && !cfg.enabled
-          ? "PawaPay payouts are currently paused. Enable them under Settings → Payment API."
-          : "PawaPay is not configured. Add your API token under Settings → Payment API.",
+          ? "PawaPay payouts are currently paused. Enable them under Payments."
+          : "PawaPay is not configured. Add your API token under Payments.",
       });
       return;
     }
@@ -1299,7 +1586,7 @@ export function registerReferralRoutes(app: Express) {
       if (row.status !== "processing" || !row.pawapay_id) { res.json({ ok: true, status: row.status }); return; }
       const cfg = await loadPawapayConfig();
       if (!hasActivePawapayToken(cfg)) {
-        res.status(503).json({ error: "PawaPay is not configured. Add your API token under Settings → Payment API." });
+        res.status(503).json({ error: "PawaPay is not configured. Add your API token under Payments." });
         return;
       }
       const outcome = await applyPayoutStatus(row, await checkPayoutStatus(String(row.pawapay_id)));

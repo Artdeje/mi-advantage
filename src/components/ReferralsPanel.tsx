@@ -752,19 +752,11 @@ export default function ReferralsPanel({
                     onClick={onOpenPaymentSettings}
                     className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                   >
-                    {pawapay.configured ? "Manage Payment API →" : "Configure Payment API →"}
+                    {pawapay.configured ? "Manage Payments →" : "Configure Payments →"}
                   </button>
                 )}
               </div>
             )}
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Rate:{" "}
-              <b>
-                {s.credits_per_referral} credit{s.credits_per_referral > 1 ? "s" : ""} per referral
-              </b>{" "}
-              (1 credit = <b>{rwf(s.credit_value_rwf)}</b>) awarded when the referred member pays their{" "}
-              <b>first subscription</b>. Both administrators and managers can monitor metrics, confirm payments, and record payouts.
-            </p>
           </div>
           <div className="self-start shrink-0 flex items-center gap-2 flex-wrap">
             <LiveBadge live={referralsLive} />
@@ -1819,9 +1811,6 @@ export function ReferralMetricsStrip({ onOpenReferrals }: { onOpenReferrals: () 
             <Users className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
             <span>Referral Program Work Metrics</span>
           </h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            1 credit = {rwf(s.credit_value_rwf)} • earned on referred member&apos;s 1st paid subscription
-          </p>
         </div>
         <button
           type="button"

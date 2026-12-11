@@ -38,7 +38,7 @@ import {
 
   RefreshCw,
   AlertTriangle,
-  KeyRound,
+  Wallet,
   UserPlus,
   UserMinus,
   Clock,
@@ -182,7 +182,6 @@ const LOG_KEY_FIELDS: (keyof AuditLog)[] = ["action", "details"];
 // through a confirmation dialog before it reaches the database.
 function BrandingSection({
   title,
-  description,
   editing,
   onEdit,
   onCancel,
@@ -210,9 +209,6 @@ function BrandingSection({
       <div className="flex items-start justify-between gap-3 mb-3">
         <div className="min-w-0">
           <h4 className="text-sm font-bold text-slate-700 dark:text-slate-200">{title}</h4>
-          {description && (
-            <p className="text-[10px] text-slate-400 mt-0.5">{description}</p>
-          )}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {editing ? (
@@ -983,7 +979,7 @@ export default function AdminDashboard({
         if (custPaymentMethod === "pawapay") {
           if (!cardDepositConfig.enabled) {
             setCustMsg(
-              "PawaPay deposits are not currently active. Choose CASH or configure PawaPay under Settings → Payment API.",
+              "PawaPay deposits are not currently active. Choose CASH or configure PawaPay under Payments.",
             );
             return;
           }
@@ -1116,7 +1112,7 @@ export default function AdminDashboard({
   const handleCloseCardModal = () => {
     if (adminPendingDeposit?.status === "processing") {
       const ok = confirm(
-        "A PawaPay payment prompt is still awaiting PIN confirmation. Closing this dialog will NOT cancel the prompt on the phone — if approved, the card will still be saved automatically (view under Settings → Payment API). Close anyway?",
+        "A PawaPay payment prompt is still awaiting PIN confirmation. Closing this dialog will NOT cancel the prompt on the phone — if approved, the card will still be saved automatically (view under Payments). Close anyway?",
       );
       if (!ok) return;
     }
@@ -2061,7 +2057,7 @@ export default function AdminDashboard({
       { id: "referrers", label: "Referrers", icon: Users },
       { id: "reports", label: "Reports PDF", icon: FileText },
       { id: "customization", label: "Branding", icon: Palette },
-      { id: "payments", label: "Payment API", icon: KeyRound },
+      { id: "payments", label: "Payments", icon: Wallet },
       { id: "admins", label: "Admins", icon: Shield },
       { id: "audits", label: "Audit Logs", icon: History },
     ] as const
@@ -2072,7 +2068,7 @@ export default function AdminDashboard({
     return true;
   });
 
-  // Main menu + grouped Settings menu (Branding, Payment API, Admins, Audit Logs)
+  // Main menu + grouped Settings menu (Branding, Payments, Admins, Audit Logs)
   const settingsTabIds = ["customization", "payments", "admins", "audits"];
   const mainTabs = tabs.filter((t) => !settingsTabIds.includes(t.id));
   const settingsTabs = tabs.filter((t) => settingsTabIds.includes(t.id));
@@ -2107,7 +2103,7 @@ export default function AdminDashboard({
   const tabHints: Record<string, string> = {
     reports: "Sales ledger & PDF",
     customization: "Logos, colors & copy",
-    payments: "PawaPay & card fees",
+    payments: "APIs, revenue & reports",
     admins: "Staff roles & access",
     audits: "System activity log",
   };
@@ -2115,7 +2111,7 @@ export default function AdminDashboard({
     .filter((t) => !["analytics", "shops", "qrs", "referrers"].includes(t.id))
     .map((t) => ({ ...t, hint: tabHints[t.id] || "Open page" }));
 
-  // Settings submenu (Branding, Payment API, Admins, Audit Logs) — open by
+  // Settings submenu (Branding, Payments, Admins, Audit Logs) — open by
   // default when landing directly on one of its pages.
   const [settingsOpen, setSettingsOpen] = useState(
     settingsTabIds.includes(getInitialTab()),
@@ -2408,14 +2404,11 @@ export default function AdminDashboard({
                   <div>
                     <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider flex items-center gap-2">
                       <Clock className="w-5 h-5 text-amber-600 dark:text-amber-400" />
-                      Shop Applications Awaiting Approval
+                      <span>Shop Applications Awaiting Approval</span>
+                      <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200">
+                        {pendingShops.length}
+                      </span>
                     </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {pendingShops.length} self-registered shop
-                      {pendingShops.length > 1 ? "s" : ""} submitted business
-                      documents for review. Approve to grant access or reject
-                      the application.
-                    </p>
                   </div>
                 </div>
 
@@ -2656,7 +2649,7 @@ export default function AdminDashboard({
 
             {/* List of registered shops (7 cols) */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-sm p-6">
-              <div className="flex flex-wrap items-start justify-between gap-3 mb-1">
+              <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
                 <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">
                   Shop Registry Overview
                 </h3>
@@ -2682,9 +2675,6 @@ export default function AdminDashboard({
                   </button>
                 </div>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">
-                View and moderate all registered partner outlets in the network.
-              </p>
               {shopListMsg && (
                 <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/50 p-2.5 rounded-xl border border-emerald-100 dark:border-emerald-900 mb-4">
                   {shopListMsg}
@@ -3006,8 +2996,7 @@ export default function AdminDashboard({
                 </div>
               </div>
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-6">
-                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">Price Range Distribution</h3>
-                <p className="text-[10px] text-slate-400 mb-3 mt-0.5">Transactions (left axis) · Net revenue in RWF (right axis)</p>
+                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider mb-3">Price Range Distribution</h3>
                 <div className="h-64 w-full text-xs font-semibold">
                   {sales.length === 0 ? (
                     <div className="h-full flex items-center justify-center text-slate-400 font-semibold text-xs">No transaction history.</div>
@@ -3268,7 +3257,7 @@ export default function AdminDashboard({
                       onClick={() => {
                         setAdminPendingDeposit(null);
                         setCustMsg(
-                          "Returned to form — card was NOT saved yet. The earlier prompt may still be pending on the phone; if paid, the card is created automatically (check Settings → Payment API).",
+                          "Returned to form — card was NOT saved yet. The earlier prompt may still be pending on the phone; if paid, the card is created automatically (check Payments).",
                         );
                       }}
                       className="py-2.5 px-3.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 cursor-pointer"
@@ -3497,14 +3486,14 @@ export default function AdminDashboard({
                         />
                         <p className="text-[10px] text-slate-500 dark:text-slate-400">
                           Clicking below confirms you collected{" "}
-                          <strong>{cardDepositConfig.amount_rwf.toLocaleString()} RWF</strong> in cash and logs it under Settings → Payment API.
+                          <strong>{cardDepositConfig.amount_rwf.toLocaleString()} RWF</strong> in cash and logs it under Payments.
                         </p>
                       </div>
                     ) : cardDepositConfig.loaded && !cardDepositConfig.enabled ? (
                       <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 p-3 text-[11px] text-amber-800 dark:text-amber-300 space-y-2">
                         <p>
                           PawaPay card registration deposits are currently unavailable. Enable them in{" "}
-                          <strong>Settings → Payment API</strong> or switch to <strong>CASH</strong>.
+                          <strong>Payments</strong> or switch to <strong>CASH</strong>.
                         </p>
                         {!isManager && (
                           <button
@@ -3515,7 +3504,7 @@ export default function AdminDashboard({
                             }}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold cursor-pointer"
                           >
-                            Open Payment API Settings
+                            Open Payments
                           </button>
                         )}
                       </div>
@@ -3636,13 +3625,9 @@ export default function AdminDashboard({
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
                 <div>
-                  <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 mb-1 uppercase tracking-wider">
+                  <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">
                     Active Customer Database
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    View issued QR credentials. Auto-fills fields instantly
-                    during scan events.
-                  </p>
                 </div>
                 <div className="flex flex-wrap gap-2 shrink-0">
                   <button
@@ -3948,9 +3933,6 @@ export default function AdminDashboard({
                 <h3 className="text-lg font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">
                   Compliance sales Ledger
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Perform tabular audits and download custom sorted PDF reports.
-                </p>
               </div>
 
               {/* PDF EXPORT TRIGGER */}
@@ -4210,7 +4192,6 @@ export default function AdminDashboard({
                   <Settings className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
                   <span>Branding Customization</span>
                 </h3>
-                <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">Configure colors, logos, content, and styling across the entire portal.</p>
               </div>
               {currentAdminRole === "super_admin" && (
                 <span className="px-3 py-1 bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-900 rounded-full text-xs font-bold">Full Edit Access</span>
@@ -4840,9 +4821,6 @@ export default function AdminDashboard({
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-8 text-center">
             <Shield className="w-8 h-8 text-slate-400 mx-auto mb-2" />
             <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">Administrator Access Required</h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Only administrators and super administrators can view or edit Payment API credentials.
-            </p>
           </div>
         )}
 
@@ -4856,9 +4834,6 @@ export default function AdminDashboard({
                 <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">
                   Administrator Accounts Management
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Add, edit, or revoke access permissions for platform security control.
-                </p>
               </div>
               {isEditingAdmin && (
                 <button onClick={resetAdminForm} className="px-3 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg text-[10px] font-bold uppercase transition-all">Cancel Edit / Add New</button>
@@ -4942,13 +4917,9 @@ export default function AdminDashboard({
             className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-6"
             id="admin-audits-panel"
           >
-            <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 mb-1 uppercase tracking-wider">
+            <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 mb-5 uppercase tracking-wider">
               System Audit Trail
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mb-5">
-              Permanent chronological logs of scans, database registrations, and
-              system parameters edits.
-            </p>
 
             <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1">
               {logs.map((log) => {
@@ -5021,9 +4992,6 @@ export default function AdminDashboard({
                 <h3 className="text-lg font-black text-slate-800 dark:text-slate-100 mt-2 uppercase">
                   Official Loyalty Credentials
                 </h3>
-                <p className="text-xs text-slate-400 font-semibold">
-                  Ready for distribution, printing, or digital scan redemption.
-                </p>
               </div>
 
               {/* CARD PREVIEW - FRONT / BACK FACES */}
@@ -5211,10 +5179,6 @@ export default function AdminDashboard({
               </div>
               <div>
                 <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">{qrModalShop.shop_name}</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  Counter standee: staff scan it, the sign-in screen opens with the company email pre-filled
-                  (password check-in), then lands in this account&apos;s scanner with the outlet pre-selected.
-                </p>
               </div>
               <ShopCounterQr
                 shop={qrModalShop}

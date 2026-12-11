@@ -17,12 +17,17 @@
 // Raw API tokens are NEVER logged or sent back to the browser.
 // ============================================================
 import { randomUUID } from "crypto";
-import { poolQuery } from "./db";
+import { getPool, poolQuery } from "./db";
 import { decryptSecret, encryptSecret, hasExplicitEncryptionKey, maskSecret } from "./security";
 
 export type PawapayEnv = "sandbox" | "live";
 
 export interface PawapayConfig {
+  id?: string;
+  name?: string;
+  provider?: string;
+  isActive?: boolean;
+  feePercent?: number;
   configured: boolean;
   /** True when automatic referral payouts are enabled AND a token is present. */
   enabled: boolean;
@@ -42,6 +47,15 @@ export interface PawapayConfig {
   updatedAt: string | null;
   decryptError: boolean;
   encryptionKeyConfigured: boolean;
+}
+
+export interface PaymentApiEntry extends PawapayConfig {
+  id: string;
+  name: string;
+  provider: string;
+  isActive: boolean;
+  feePercent: number;
+  createdAt: string | null;
 }
 
 const SANDBOX_URL = "https://api.sandbox.pawapay.io";
@@ -111,6 +125,26 @@ export function validateSubscriptionFee(raw: unknown): { value: number; error?: 
   return { value: n };
 }
 
+export function validateFeePercent(raw: unknown): { value: number; error?: string } {
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return { value: 0 };
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || n > 100) {
+    return { value: 0, error: "API service fee (%) must be between 0 and 100." };
+  }
+  return { value: Math.round(n * 100) / 100 };
+}
+
+export function validateApiName(raw: unknown, fallback = "PawaPay"): { value: string; error?: string } {
+  const s = String(raw ?? "").trim();
+  if (!s) return { value: fallback, error: "API name is required." };
+  if (s.length < 2 || s.length > 120) {
+    return { value: s, error: "API name must be between 2 and 120 characters." };
+  }
+  return { value: s };
+}
+
 /** Normalises a Rwandan number typed locally (078…, +250…, 250…) to digits with country code. */
 export function normalizeRwandaMsisdn(raw: unknown): string {
   let d = String(raw ?? "").replace(/\D+/g, "");
@@ -131,6 +165,7 @@ export function ensurePaymentSettingsTable(): Promise<void> {
       await poolQuery(`
         CREATE TABLE IF NOT EXISTS payment_settings (
           id VARCHAR(50) PRIMARY KEY,
+          name VARCHAR(120) NOT NULL DEFAULT '',
           provider VARCHAR(50) NOT NULL DEFAULT 'pawapay',
           env VARCHAR(20) NOT NULL DEFAULT 'sandbox',
           api_token_enc TEXT NULL,
@@ -140,14 +175,21 @@ export function ensurePaymentSettingsTable(): Promise<void> {
           deposits_enabled TINYINT(1) NOT NULL DEFAULT 1,
           subscription_fee_rwf INT NOT NULL DEFAULT 1000,
           deposit_message VARCHAR(22) NOT NULL DEFAULT 'Mi Advantage Card',
+          fee_percent DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+          is_active TINYINT(1) NOT NULL DEFAULT 0,
           updated_by VARCHAR(255) NOT NULL DEFAULT '',
+          created_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
           updated_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
         ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
       `);
       const extraCols: [string, string][] = [
+        ["name", "VARCHAR(120) NOT NULL DEFAULT ''"],
         ["deposits_enabled", "TINYINT(1) NOT NULL DEFAULT 1"],
         ["subscription_fee_rwf", "INT NOT NULL DEFAULT 1000"],
         ["deposit_message", "VARCHAR(22) NOT NULL DEFAULT 'Mi Advantage Card'"],
+        ["fee_percent", "DECIMAL(5,2) NOT NULL DEFAULT 0.00"],
+        ["is_active", "TINYINT(1) NOT NULL DEFAULT 0"],
+        ["created_at", "DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3)"],
       ];
       const [have]: any = await poolQuery(
         "SELECT COLUMN_NAME AS c FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'payment_settings'",
@@ -157,6 +199,21 @@ export function ensurePaymentSettingsTable(): Promise<void> {
         if (!existing.has(col)) {
           try { await poolQuery(`ALTER TABLE payment_settings ADD COLUMN \`${col}\` ${def}`); }
           catch (e: any) { if (e?.code !== "ER_DUP_FIELDNAME") throw e; }
+        }
+      }
+      // Backfill names & ensure one row is active when migrating existing setups.
+      await poolQuery(
+        "UPDATE payment_settings SET name = CONCAT('PawaPay ', IF(LOWER(env) = 'live', 'Live', 'Sandbox')) WHERE name IS NULL OR TRIM(name) = ''",
+      ).catch(() => undefined);
+      const [activeRows]: any = await poolQuery(
+        "SELECT id FROM payment_settings WHERE is_active = 1 LIMIT 1",
+      );
+      if (!activeRows?.length) {
+        const [firstRows]: any = await poolQuery(
+          "SELECT id FROM payment_settings ORDER BY (id = 'pawapay') DESC, updated_at DESC LIMIT 1",
+        );
+        if (firstRows?.[0]?.id) {
+          await poolQuery("UPDATE payment_settings SET is_active = 1 WHERE id = ?", [firstRows[0].id]);
         }
       }
     })().catch((e) => {
@@ -187,48 +244,35 @@ export function getPawapayConfig(): { configured: boolean; env: PawapayEnv; base
   return { configured: Boolean(token), env, baseUrl: resolveBaseUrl(env) };
 }
 
-async function resolveRuntime(opts?: {
-  skipCache?: boolean;
-  overrideToken?: string;
-  overrideEnv?: PawapayEnv;
-}): Promise<{ config: PawapayConfig; token: string }> {
-  const now = Date.now();
-  const hasOverride = opts?.overrideToken !== undefined || opts?.overrideEnv !== undefined;
-
-  if (!hasOverride && !opts?.skipCache && cachedRuntime && cachedRuntime.expiresAt > now) {
-    return { config: cachedRuntime.config, token: cachedRuntime.token };
-  }
-
-  const envToken = cleanApiTokenInput(process.env.PAWAPAY_API_TOKEN || "");
-  const envMode = normalizePawapayEnv(process.env.PAWAPAY_ENV);
-
-  let row: Record<string, any> | null = null;
-  try {
-    await ensurePaymentSettingsTable();
-    const [rows]: any = await poolQuery(
-      "SELECT env, api_token_enc, token_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, updated_by, updated_at FROM payment_settings WHERE id = 'pawapay' LIMIT 1",
-    );
-    row = rows?.[0] || null;
-  } catch (e: any) {
-    if (opts?.skipCache) throw e;
-    row = null;
-  }
-
+function mapRowToConfigAndToken(
+  row: Record<string, any> | null,
+  envMode: PawapayEnv,
+  envToken: string,
+  allowEnvFallback: boolean,
+): { entry: PaymentApiEntry; token: string } {
+  let id = "pawapay";
+  let provider = "pawapay";
   let enabled = true;
   let depositsEnabled = true;
   let subscriptionFeeRwf = DEFAULT_SUBSCRIPTION_FEE_RWF;
   let depositMessage = DEFAULT_DEPOSIT_MESSAGE;
   let env: PawapayEnv = envMode;
-  let token = envToken;
-  let source: "database" | "env" | "none" = envToken ? "env" : "none";
+  let token = allowEnvFallback ? envToken : "";
+  let source: "database" | "env" | "none" = allowEnvFallback && envToken ? "env" : "none";
   let hasSavedToken = false;
-  let tokenHint = envToken ? maskSecret(envToken) : "";
+  let tokenHint = allowEnvFallback && envToken ? maskSecret(envToken) : "";
   let customerMessage = DEFAULT_CUSTOMER_MESSAGE;
   let updatedBy = "";
   let updatedAt: string | null = null;
+  let createdAt: string | null = null;
   let decryptError = false;
+  let isActive = true;
+  let feePercent = 0;
+  let name = env === "live" ? "PawaPay Live" : "PawaPay Sandbox";
 
   if (row) {
+    id = String(row.id || "pawapay");
+    provider = String(row.provider || "pawapay");
     enabled = Number(row.enabled) !== 0;
     depositsEnabled = row.deposits_enabled === undefined ? true : Number(row.deposits_enabled) !== 0;
     const fee = Number(row.subscription_fee_rwf);
@@ -236,11 +280,16 @@ async function resolveRuntime(opts?: {
       Number.isInteger(fee) && fee >= MIN_SUBSCRIPTION_FEE_RWF && fee <= MAX_SUBSCRIPTION_FEE_RWF
         ? fee
         : DEFAULT_SUBSCRIPTION_FEE_RWF;
+    const fp = Number(row.fee_percent);
+    feePercent = Number.isFinite(fp) && fp >= 0 && fp <= 100 ? Math.round(fp * 100) / 100 : 0;
     depositMessage = validateCustomerMessage(row.deposit_message, DEFAULT_DEPOSIT_MESSAGE, "Deposit statement message").value;
     env = normalizePawapayEnv(row.env || envMode);
+    name = String(row.name || "").trim() || (env === "live" ? "PawaPay Live" : "PawaPay Sandbox");
+    isActive = row.is_active === undefined ? id === "pawapay" : Number(row.is_active) !== 0;
     customerMessage = validateCustomerMessage(row.customer_message).value;
     updatedBy = String(row.updated_by || "");
     updatedAt = row.updated_at ? new Date(row.updated_at).toISOString() : null;
+    createdAt = row.created_at ? new Date(row.created_at).toISOString() : null;
     const rawEnc = String(row.api_token_enc || "").trim();
     hasSavedToken = Boolean(rawEnc);
     if (hasSavedToken) {
@@ -255,7 +304,7 @@ async function resolveRuntime(opts?: {
         source = "database";
         tokenHint = String(row.token_hint || maskSecret(dec));
       }
-    } else if (envToken) {
+    } else if (allowEnvFallback && envToken) {
       token = envToken;
       source = "env";
       tokenHint = maskSecret(envToken);
@@ -266,25 +315,80 @@ async function resolveRuntime(opts?: {
     }
   }
 
-  const baseConfig: PawapayConfig = {
-    configured: enabled && Boolean(token),
-    enabled,
-    depositsConfigured: depositsEnabled && Boolean(token),
-    depositsEnabled,
-    subscriptionFeeRwf,
-    depositMessage,
-    env,
-    baseUrl: resolveBaseUrl(env),
-    source,
-    hasSavedToken,
-    hasEnvToken: Boolean(envToken),
-    tokenHint,
-    customerMessage,
-    updatedBy,
-    updatedAt,
-    decryptError,
-    encryptionKeyConfigured: hasExplicitEncryptionKey(),
+  return {
+    entry: {
+      id,
+      name,
+      provider,
+      isActive,
+      feePercent,
+      configured: enabled && Boolean(token),
+      enabled,
+      depositsConfigured: depositsEnabled && Boolean(token),
+      depositsEnabled,
+      subscriptionFeeRwf,
+      depositMessage,
+      env,
+      baseUrl: resolveBaseUrl(env),
+      source,
+      hasSavedToken,
+      hasEnvToken: Boolean(envToken),
+      tokenHint,
+      customerMessage,
+      updatedBy,
+      updatedAt,
+      createdAt,
+      decryptError,
+      encryptionKeyConfigured: hasExplicitEncryptionKey(),
+    },
+    token,
   };
+}
+
+async function resolveRuntime(opts?: {
+  skipCache?: boolean;
+  overrideToken?: string;
+  overrideEnv?: PawapayEnv;
+  apiId?: string;
+}): Promise<{ config: PawapayConfig; token: string }> {
+  const now = Date.now();
+  const hasExplicitRow = Boolean(opts?.apiId);
+  const hasOverride = opts?.overrideToken !== undefined || opts?.overrideEnv !== undefined || hasExplicitRow;
+
+  if (!hasOverride && !opts?.skipCache && cachedRuntime && cachedRuntime.expiresAt > now) {
+    return { config: cachedRuntime.config, token: cachedRuntime.token };
+  }
+
+  const envToken = cleanApiTokenInput(process.env.PAWAPAY_API_TOKEN || "");
+  const envMode = normalizePawapayEnv(process.env.PAWAPAY_ENV);
+
+  let row: Record<string, any> | null = null;
+  try {
+    await ensurePaymentSettingsTable();
+    const [rows]: any = hasExplicitRow
+      ? await poolQuery(
+          "SELECT id, name, provider, env, api_token_enc, token_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active, updated_by, created_at, updated_at FROM payment_settings WHERE id = ? LIMIT 1",
+          [opts!.apiId],
+        )
+      : await poolQuery(
+          "SELECT id, name, provider, env, api_token_enc, token_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active, updated_by, created_at, updated_at FROM payment_settings ORDER BY is_active DESC, (id = 'pawapay') DESC, updated_at DESC LIMIT 1",
+        );
+    row = rows?.[0] || null;
+  } catch (e: any) {
+    if (opts?.skipCache || hasExplicitRow) throw e;
+    row = null;
+  }
+
+  if (hasExplicitRow && !row) {
+    throw new PawapayError("Payment API configuration not found.", 404);
+  }
+
+  const { entry: baseConfig, token } = mapRowToConfigAndToken(
+    row,
+    envMode,
+    envToken,
+    !hasExplicitRow || Boolean(row?.is_active),
+  );
 
   if (!hasOverride) {
     cachedRuntime = { expiresAt: now + CACHE_TTL_MS, config: baseConfig, token };
@@ -314,26 +418,72 @@ export function hasActivePawapayToken(cfg: PawapayConfig): boolean {
   return (cfg.hasSavedToken && !cfg.decryptError) || (!cfg.hasSavedToken && cfg.hasEnvToken);
 }
 
-export async function savePawapaySettings(input: {
+export async function listPaymentApis(): Promise<PaymentApiEntry[]> {
+  await ensurePaymentSettingsTable();
+  const envToken = cleanApiTokenInput(process.env.PAWAPAY_API_TOKEN || "");
+  const envMode = normalizePawapayEnv(process.env.PAWAPAY_ENV);
+  const [rows]: any = await poolQuery(
+    "SELECT id, name, provider, env, api_token_enc, token_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active, updated_by, created_at, updated_at FROM payment_settings ORDER BY is_active DESC, (id = 'pawapay') DESC, updated_at DESC",
+  );
+  if (!rows || rows.length === 0) {
+    const defaultName = envMode === "live" ? "PawaPay Live" : "PawaPay Sandbox";
+    await poolQuery(
+      `INSERT IGNORE INTO payment_settings
+         (id, name, provider, env, api_token_enc, token_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active, updated_by)
+       VALUES ('pawapay', ?, 'pawapay', ?, NULL, '', 1, ?, 1, ?, ?, 0.00, 1, '')`,
+      [defaultName, envMode, DEFAULT_CUSTOMER_MESSAGE, DEFAULT_SUBSCRIPTION_FEE_RWF, DEFAULT_DEPOSIT_MESSAGE],
+    );
+    const [seeded]: any = await poolQuery(
+      "SELECT id, name, provider, env, api_token_enc, token_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active, updated_by, created_at, updated_at FROM payment_settings ORDER BY is_active DESC, updated_at DESC",
+    );
+    return (seeded || []).map((r: any) => mapRowToConfigAndToken(r, envMode, envToken, Number(r.is_active) === 1).entry);
+  }
+  return (rows as Record<string, any>[]).map((r) =>
+    mapRowToConfigAndToken(r, envMode, envToken, Number(r.is_active) === 1).entry,
+  );
+}
+
+export async function savePaymentApiEntry(input: {
+  id?: string;
+  name?: string;
   env: PawapayEnv;
   enabled: boolean;
   depositsEnabled?: boolean;
   subscriptionFeeRwf?: number;
+  feePercent?: number;
   depositMessage?: string;
   apiToken?: string;
   customerMessage?: string;
+  isActive?: boolean;
   updatedBy: string;
-}): Promise<{ config: PawapayConfig; tokenUpdated: boolean }> {
+}): Promise<{ entry: PaymentApiEntry; config: PawapayConfig; tokenUpdated: boolean }> {
   await ensurePaymentSettingsTable();
   const env = normalizePawapayEnv(input.env);
   const enabledFlag = input.enabled ? 1 : 0;
   const msgCheck = validateCustomerMessage(input.customerMessage);
   if (msgCheck.error) throw new PawapayError(msgCheck.error, 400);
 
-  const [existingRows]: any = await poolQuery(
-    "SELECT api_token_enc, token_hint, deposits_enabled, subscription_fee_rwf, deposit_message FROM payment_settings WHERE id = 'pawapay' LIMIT 1",
-  );
-  const existing = existingRows?.[0] || null;
+  let targetId = String(input.id || "").trim();
+  const isCreate = !targetId;
+  let existing: Record<string, any> | null = null;
+
+  if (!isCreate) {
+    const [existingRows]: any = await poolQuery(
+      "SELECT id, name, api_token_enc, token_hint, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active FROM payment_settings WHERE id = ? LIMIT 1",
+      [targetId],
+    );
+    existing = existingRows?.[0] || null;
+    if (!existing && targetId !== "pawapay") {
+      throw new PawapayError("Payment API entry not found.", 404);
+    }
+  } else {
+    targetId = `api-${randomUUID().slice(0, 8)}`;
+  }
+
+  const defaultName = `PawaPay ${env === "live" ? "Live" : "Sandbox"}`;
+  const nameRaw = input.name !== undefined ? input.name : existing?.name || defaultName;
+  const nameCheck = validateApiName(nameRaw, defaultName);
+  if (nameCheck.error) throw new PawapayError(nameCheck.error, 400);
 
   const depositsEnabledFlag =
     input.depositsEnabled !== undefined
@@ -346,6 +496,13 @@ export async function savePawapaySettings(input: {
       : existing?.subscription_fee_rwf ?? DEFAULT_SUBSCRIPTION_FEE_RWF;
   const feeCheck = validateSubscriptionFee(feeRaw);
   if (feeCheck.error) throw new PawapayError(feeCheck.error, 400);
+
+  const feePctRaw =
+    input.feePercent !== undefined
+      ? input.feePercent
+      : existing?.fee_percent ?? 0;
+  const feePctCheck = validateFeePercent(feePctRaw);
+  if (feePctCheck.error) throw new PawapayError(feePctCheck.error, 400);
 
   const depMsgRaw =
     input.depositMessage !== undefined
@@ -367,49 +524,176 @@ export async function savePawapaySettings(input: {
     tokenUpdated = true;
   }
 
-  await poolQuery(
-    `INSERT INTO payment_settings
-       (id, provider, env, api_token_enc, token_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, updated_by, updated_at)
-     VALUES ('pawapay', 'pawapay', ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP(3))
-     ON DUPLICATE KEY UPDATE
-       env = VALUES(env),
-       api_token_enc = VALUES(api_token_enc),
-       token_hint = VALUES(token_hint),
-       enabled = VALUES(enabled),
-       customer_message = VALUES(customer_message),
-       deposits_enabled = VALUES(deposits_enabled),
-       subscription_fee_rwf = VALUES(subscription_fee_rwf),
-       deposit_message = VALUES(deposit_message),
-       updated_by = VALUES(updated_by),
-       updated_at = CURRENT_TIMESTAMP(3)`,
-    [
-      env,
-      apiTokenEnc,
-      tokenHint,
-      enabledFlag,
-      msgCheck.value,
-      depositsEnabledFlag,
-      feeCheck.value,
-      depMsgCheck.value,
-      input.updatedBy.slice(0, 255),
-    ],
-  );
+  const [activeRows]: any = await poolQuery("SELECT id FROM payment_settings WHERE is_active = 1 LIMIT 1");
+  const hasAnyActive = Boolean(activeRows?.length);
+  const nextActiveFlag =
+    input.isActive === true || !hasAnyActive
+      ? 1
+      : input.isActive === false
+        ? existing && Number(existing.is_active) === 1
+          ? 1 // cannot deactivate sole active without activating another
+          : 0
+        : existing
+          ? Number(existing.is_active) === 1 ? 1 : 0
+          : 0;
+
+  let conn: any;
+  try {
+    conn = await getPool().getConnection();
+    await conn.beginTransaction();
+    if (nextActiveFlag === 1) {
+      await conn.query("UPDATE payment_settings SET is_active = 0 WHERE id <> ?", [targetId]);
+    }
+    await conn.query(
+      `INSERT INTO payment_settings
+         (id, name, provider, env, api_token_enc, token_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active, updated_by, updated_at)
+       VALUES (?, ?, 'pawapay', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP(3))
+       ON DUPLICATE KEY UPDATE
+         name = VALUES(name),
+         env = VALUES(env),
+         api_token_enc = VALUES(api_token_enc),
+         token_hint = VALUES(token_hint),
+         enabled = VALUES(enabled),
+         customer_message = VALUES(customer_message),
+         deposits_enabled = VALUES(deposits_enabled),
+         subscription_fee_rwf = VALUES(subscription_fee_rwf),
+         deposit_message = VALUES(deposit_message),
+         fee_percent = VALUES(fee_percent),
+         is_active = VALUES(is_active),
+         updated_by = VALUES(updated_by),
+         updated_at = CURRENT_TIMESTAMP(3)`,
+      [
+        targetId,
+        nameCheck.value,
+        env,
+        apiTokenEnc,
+        tokenHint,
+        enabledFlag,
+        msgCheck.value,
+        depositsEnabledFlag,
+        feeCheck.value,
+        depMsgCheck.value,
+        feePctCheck.value,
+        nextActiveFlag,
+        input.updatedBy.slice(0, 255),
+      ],
+    );
+    await conn.commit();
+  } catch (e) {
+    try { await conn?.rollback(); } catch { /* ignore */ }
+    throw e;
+  } finally {
+    conn?.release();
+  }
 
   invalidatePawapayCache();
+  const apis = await listPaymentApis();
+  const savedEntry = apis.find((a) => a.id === targetId) || apis[0];
   const config = await loadPawapayConfig(true);
+  return { entry: savedEntry, config, tokenUpdated };
+}
+
+export async function savePawapaySettings(input: {
+  env: PawapayEnv;
+  enabled: boolean;
+  depositsEnabled?: boolean;
+  subscriptionFeeRwf?: number;
+  feePercent?: number;
+  name?: string;
+  depositMessage?: string;
+  apiToken?: string;
+  customerMessage?: string;
+  updatedBy: string;
+}): Promise<{ config: PawapayConfig; tokenUpdated: boolean }> {
+  await ensurePaymentSettingsTable();
+  const [activeRows]: any = await poolQuery(
+    "SELECT id FROM payment_settings ORDER BY is_active DESC, (id = 'pawapay') DESC, updated_at DESC LIMIT 1",
+  );
+  const targetId = String(activeRows?.[0]?.id || "pawapay");
+  const { config, tokenUpdated } = await savePaymentApiEntry({
+    ...input,
+    id: targetId,
+    isActive: true,
+  });
   return { config, tokenUpdated };
+}
+
+export async function activatePaymentApi(id: string, updatedBy: string): Promise<PaymentApiEntry> {
+  await ensurePaymentSettingsTable();
+  let conn: any;
+  try {
+    conn = await getPool().getConnection();
+    await conn.beginTransaction();
+    const [rows]: any = await conn.query("SELECT id FROM payment_settings WHERE id = ? LIMIT 1", [id]);
+    if (!rows?.length) {
+      await conn.rollback();
+      throw new PawapayError("Payment API entry not found.", 404);
+    }
+    await conn.query("UPDATE payment_settings SET is_active = 0");
+    await conn.query(
+      "UPDATE payment_settings SET is_active = 1, updated_by = ?, updated_at = CURRENT_TIMESTAMP(3) WHERE id = ?",
+      [updatedBy.slice(0, 255), id],
+    );
+    await conn.commit();
+  } catch (e) {
+    try { await conn?.rollback(); } catch { /* ignore */ }
+    throw e;
+  } finally {
+    conn?.release();
+  }
+  invalidatePawapayCache();
+  const apis = await listPaymentApis();
+  const entry = apis.find((a) => a.id === id);
+  if (!entry) throw new PawapayError("Payment API entry not found.", 404);
+  return entry;
+}
+
+export async function clearPaymentApiToken(id: string, updatedBy: string): Promise<PaymentApiEntry> {
+  await ensurePaymentSettingsTable();
+  const [upd]: any = await poolQuery(
+    `UPDATE payment_settings
+        SET api_token_enc = NULL, token_hint = '', updated_by = ?, updated_at = CURRENT_TIMESTAMP(3)
+      WHERE id = ?`,
+    [updatedBy.slice(0, 255), id],
+  );
+  if (!upd?.affectedRows) throw new PawapayError("Payment API entry not found.", 404);
+  invalidatePawapayCache();
+  const apis = await listPaymentApis();
+  const entry = apis.find((a) => a.id === id);
+  if (!entry) throw new PawapayError("Payment API entry not found.", 404);
+  return entry;
 }
 
 export async function clearPawapayToken(updatedBy: string): Promise<PawapayConfig> {
   await ensurePaymentSettingsTable();
+  const [activeRows]: any = await poolQuery(
+    "SELECT id FROM payment_settings ORDER BY is_active DESC, (id = 'pawapay') DESC, updated_at DESC LIMIT 1",
+  );
+  const targetId = String(activeRows?.[0]?.id || "pawapay");
   await poolQuery(
     `UPDATE payment_settings
-       SET api_token_enc = NULL, token_hint = '', updated_by = ?, updated_at = CURRENT_TIMESTAMP(3)
-     WHERE id = 'pawapay'`,
-    [updatedBy.slice(0, 255)],
+        SET api_token_enc = NULL, token_hint = '', updated_by = ?, updated_at = CURRENT_TIMESTAMP(3)
+      WHERE id = ?`,
+    [updatedBy.slice(0, 255), targetId],
   );
   invalidatePawapayCache();
   return loadPawapayConfig(true);
+}
+
+export async function deletePaymentApi(id: string): Promise<{ deletedId: string; name: string }> {
+  await ensurePaymentSettingsTable();
+  const [rows]: any = await poolQuery("SELECT id, name, is_active FROM payment_settings");
+  const target = (rows || []).find((r: any) => String(r.id) === id);
+  if (!target) throw new PawapayError("Payment API entry not found.", 404);
+  if ((rows || []).length <= 1) {
+    throw new PawapayError("Cannot delete the only Payment API configuration.", 400);
+  }
+  if (Number(target.is_active) === 1) {
+    throw new PawapayError("Cannot delete the active Payment API. Activate another API first.", 400);
+  }
+  await poolQuery("DELETE FROM payment_settings WHERE id = ?", [id]);
+  invalidatePawapayCache();
+  return { deletedId: id, name: String(target.name || id) };
 }
 
 export class PawapayError extends Error {
@@ -473,7 +757,7 @@ function formatAuthOrPermissionError(httpStatus: number, env: PawapayEnv, json: 
   }
   if (code === "AUTHENTICATION_ERROR" || code === "NO_AUTHENTICATION" || httpStatus === 401) {
     return new PawapayError(
-      `PawaPay rejected the API token for ${envLabel} mode (HTTP ${httpStatus}${detail ? `: ${detail}` : ""}). Check the token and Sandbox/Live selection under Settings → Payment API.`,
+      `PawaPay rejected the API token for ${envLabel} mode (HTTP ${httpStatus}${detail ? `: ${detail}` : ""}). Check the token and Sandbox/Live selection under Payments.`,
       httpStatus,
       json,
       code || "AUTHENTICATION_ERROR",
@@ -484,7 +768,7 @@ function formatAuthOrPermissionError(httpStatus: number, env: PawapayEnv, json: 
   return new PawapayError(
     suffix
       ? `PawaPay denied the request in ${envLabel} mode (HTTP 403 — ${suffix}).`
-      : `PawaPay rejected the request for ${envLabel} mode (HTTP 403). Verify account permissions and API token under Settings → Payment API.`,
+      : `PawaPay rejected the request for ${envLabel} mode (HTTP 403). Verify account permissions and API token under Payments.`,
     403,
     json,
     code || undefined,
@@ -492,6 +776,7 @@ function formatAuthOrPermissionError(httpStatus: number, env: PawapayEnv, json: 
 }
 
 interface FetchAuthOpts {
+  apiId?: string;
   overrideToken?: string;
   overrideEnv?: PawapayEnv;
   /** Skip checking the payout `enabled` flag (used for deposits, status polling, and connection tests). */
@@ -507,17 +792,23 @@ async function pawapayFetch<T = any>(
   authOverride?: FetchAuthOpts,
 ): Promise<T> {
   const hasExplicitAuth =
-    authOverride?.overrideToken !== undefined || authOverride?.overrideEnv !== undefined;
+    authOverride?.apiId !== undefined ||
+    authOverride?.overrideToken !== undefined ||
+    authOverride?.overrideEnv !== undefined;
   const { config: cfg, token } = await resolveRuntime(
     hasExplicitAuth
-      ? { overrideToken: authOverride?.overrideToken, overrideEnv: authOverride?.overrideEnv }
+      ? {
+          apiId: authOverride?.apiId,
+          overrideToken: authOverride?.overrideToken,
+          overrideEnv: authOverride?.overrideEnv,
+        }
       : undefined,
   );
   if (!token) {
     throw new PawapayError(
       cfg.decryptError
-        ? "Saved PawaPay token could not be decrypted (encryption key changed). Re-enter it under Settings → Payment API."
-        : "PawaPay is not configured. Add your API token under Settings → Payment API.",
+        ? "Saved PawaPay token could not be decrypted (encryption key changed). Re-enter it under Payments."
+        : "PawaPay is not configured. Add your API token under Payments.",
       0,
     );
   }
@@ -527,7 +818,7 @@ async function pawapayFetch<T = any>(
         throw new PawapayError("Card subscription deposits via PawaPay are currently paused.", 0);
       }
     } else if (!cfg.enabled) {
-      throw new PawapayError("PawaPay payouts are currently paused under Settings → Payment API.", 0);
+      throw new PawapayError("PawaPay payouts are currently paused under Payments.", 0);
     }
   }
 
@@ -922,8 +1213,9 @@ export async function getRwandaDepositProviders(authOverride?: FetchAuthOpts): P
   return caps.depositProviders;
 }
 
-/** Tests either a supplied draft token/env (before saving) or the currently configured credentials. */
+/** Tests either a supplied draft token/env (before saving) or the currently configured / specific saved credentials. */
 export async function testPawapayConnection(opts?: {
+  apiId?: string;
   apiToken?: string;
   env?: PawapayEnv;
 }): Promise<{
@@ -969,8 +1261,17 @@ export async function testPawapayConnection(opts?: {
     overrideToken = cleaned;
   }
   const overrideEnv = opts?.env ? normalizePawapayEnv(opts.env) : undefined;
-  const authOverride: FetchAuthOpts = { overrideToken, overrideEnv, allowPaused: true };
-  const runtime = await resolveRuntime({ overrideToken, overrideEnv });
+  const authOverride: FetchAuthOpts = {
+    apiId: opts?.apiId,
+    overrideToken,
+    overrideEnv,
+    allowPaused: true,
+  };
+  const runtime = await resolveRuntime({
+    apiId: opts?.apiId,
+    overrideToken,
+    overrideEnv,
+  });
   try {
     const [caps, balances] = await Promise.all([
       fetchRwandaCapabilities(authOverride),
