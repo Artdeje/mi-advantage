@@ -705,16 +705,13 @@ export default function PaymentApiSettings() {
           `${(s?.total_paid_via_api_rwf || 0).toLocaleString()} RWF`,
         ],
         [
-          "Current Balance (Net Ledger)",
-          `Cash Payouts Deducted: ${(s?.cash_payouts_rwf || 0).toLocaleString()} RWF`,
-          `${(s?.current_balance_rwf || 0).toLocaleString()} RWF`,
-        ],
-        [
-          "PawaPay Live Wallet Balance",
-          s?.active_api?.env ? `${s.active_api.env.toUpperCase()} wallet` : "RWF Wallet",
+          "Current Balance",
+          s?.active_api
+            ? `${s.active_api.name} (${s.active_api.env.toUpperCase()})`
+            : "Active API Wallet",
           s?.wallet_balance_rwf !== null && s?.wallet_balance_rwf !== undefined
             ? `${s.wallet_balance_rwf.toLocaleString()} RWF`
-            : "Not fetched",
+            : "—",
         ],
       ],
       theme: "grid",
@@ -723,30 +720,7 @@ export default function PaymentApiSettings() {
       columnStyles: { 2: { halign: "right", fontStyle: "bold" } },
     });
 
-    const apisY = ((doc as any).lastAutoTable?.finalY || 95) + 8;
-    doc.setFontSize(11);
-    doc.setFont("helvetica", "bold");
-    doc.text(`Configured Payment APIs (${apis.length})`, 14, apisY);
-
-    autoTable(doc, {
-      startY: apisY + 4,
-      head: [["API Name", "Env", "API Fee %", "Card Fee", "Deposits", "Payouts", "Token", "Status"]],
-      body: apis.map((a) => [
-        a.name,
-        a.env.toUpperCase(),
-        `${a.feePercent}%`,
-        `${a.subscriptionFeeRwf.toLocaleString()} RWF`,
-        a.depositsEnabled ? "ON" : "OFF",
-        a.enabled ? "ON" : "OFF",
-        a.tokenHint || "None",
-        a.isActive ? "Active" : "Standby",
-      ]),
-      theme: "striped",
-      headStyles: { fillColor: [30, 41, 59], textColor: 255, fontSize: 8.5 },
-      styles: { fontSize: 8, cellPadding: 2.5 },
-    });
-
-    const depY = ((doc as any).lastAutoTable?.finalY || 140) + 8;
+    const depY = ((doc as any).lastAutoTable?.finalY || 92) + 8;
     doc.setFontSize(11);
     doc.setFont("helvetica", "bold");
     doc.text(`Card Payments & Deposits (${deposits.length})`, 14, depY);
@@ -908,7 +882,7 @@ export default function PaymentApiSettings() {
         </div>
 
         {/* Mini Dashboard KPI Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5" id="payments-mini-dashboard">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5" id="payments-mini-dashboard">
           <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/30 p-4 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -954,42 +928,22 @@ export default function PaymentApiSettings() {
 
           <div className="rounded-2xl border border-blue-200/80 dark:border-blue-900 bg-blue-50/50 dark:bg-blue-950/30 p-4 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Current Balance
-              </span>
-              <TrendingUp className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-            </div>
-            <div className="text-xl font-black text-slate-900 dark:text-white" id="kpi-current-balance">
-              {(summary?.current_balance_rwf ?? 0).toLocaleString()} RWF
-            </div>
-            <div className="flex flex-wrap gap-1.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
-              <span className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                API Net: {(summary?.api_net_balance_rwf ?? 0).toLocaleString()}
-              </span>
-              {(summary?.processing_deposits_count ?? 0) > 0 && (
-                <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900">
-                  {summary?.processing_deposits_count} pending
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-4 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                API Wallet Balance
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                <TrendingUp className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                <span>Current Balance</span>
               </span>
               <button
                 type="button"
                 disabled={loadingWallet}
                 onClick={() => void loadAll({ silent: true, wallet: true })}
-                title="Refresh live PawaPay wallet"
+                title="Refresh live API wallet balance"
+                aria-label="Refresh Current Balance"
                 className="p-1 rounded-md text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingWallet ? "animate-spin" : ""}`} />
               </button>
             </div>
-            <div className="text-xl font-black text-slate-900 dark:text-white" id="kpi-wallet-balance">
+            <div className="text-xl font-black text-slate-900 dark:text-white" id="kpi-current-balance">
               {summary?.wallet_balance_rwf !== null && summary?.wallet_balance_rwf !== undefined
                 ? `${summary.wallet_balance_rwf.toLocaleString()} RWF`
                 : "—"}
@@ -1010,6 +964,11 @@ export default function PaymentApiSettings() {
                     {summary.active_api.env}
                   </span>
                 </>
+              )}
+              {(summary?.processing_deposits_count ?? 0) > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900">
+                  {summary?.processing_deposits_count} pending
+                </span>
               )}
             </div>
           </div>
