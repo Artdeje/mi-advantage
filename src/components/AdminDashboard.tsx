@@ -262,9 +262,11 @@ function BrandingSection({
 export default function AdminDashboard({
   onCustomizationChange,
   onLogout,
+  onReady,
 }: {
   onCustomizationChange?: () => void;
   onLogout?: () => void;
+  onReady?: () => void;
 }) {
   const navigate = useNavigate();
 
@@ -671,6 +673,10 @@ export default function AdminDashboard({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
+
+  useEffect(() => {
+    if (!initialLoading) onReady?.();
+  }, [initialLoading, onReady]);
 
   // Keep the active tab in sync with the URL on deep links and browser Back/Forward.
   useEffect(() => {
@@ -2348,7 +2354,7 @@ export default function AdminDashboard({
     [...mainTabs, ...settingsTabs].find((t) => t.id === activeTab)?.label || "Dashboard";
 
   if (initialLoading) {
-    return (
+    return onReady ? null : (
       <CircularLoader
         fullScreen
         size="lg"
@@ -2426,7 +2432,7 @@ export default function AdminDashboard({
             <button
               onClick={onLogout}
               title="Logout"
-              className={`flex-1 px-3 py-2.5 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 rounded-xl text-xs font-semibold border border-red-200 dark:border-red-900 cursor-pointer whitespace-nowrap flex items-center gap-2 justify-center`}
+              className="flex-1 px-3 py-2.5 bg-red-600 hover:bg-red-700 active:scale-[0.98] text-white rounded-xl text-xs font-bold border border-red-600 shadow-sm cursor-pointer whitespace-nowrap flex items-center gap-2 justify-center transition-all"
             >
               <LogOut className="w-4 h-4 shrink-0" />
               {!sidebarCollapsed && <span>Logout</span>}
@@ -5580,7 +5586,7 @@ export default function AdminDashboard({
                     setMoreMenuOpen(false);
                     onLogout?.();
                   }}
-                  className="w-full py-2.5 px-4 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 active:scale-[0.98] text-red-600 dark:text-red-400 rounded-2xl text-xs font-bold uppercase tracking-wider border border-red-200 dark:border-red-900 cursor-pointer flex items-center justify-center gap-2 transition-all"
+                  className="w-full py-2.5 px-4 bg-red-600 hover:bg-red-700 active:scale-[0.98] text-white rounded-2xl text-xs font-bold uppercase tracking-wider border border-red-600 shadow-sm cursor-pointer flex items-center justify-center gap-2 transition-all"
                 >
                   <LogOut className="w-4 h-4" />
                   <span>Logout</span>

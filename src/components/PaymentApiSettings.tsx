@@ -1449,13 +1449,8 @@ export default function PaymentApiSettings() {
             onClick={() => void loadAll({ reconcile: true })}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
           >
-            {loadingLedger ? (
-              <CircularLoader inline size="xs" tone="emerald" label="Syncing…" />
-            ) : (
-              <>
-                <RefreshCw className="w-3.5 h-3.5" /> Sync Ledger
-              </>
-            )}
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingLedger ? "animate-spin" : ""}`} />
+            <span>{loadingLedger ? "Syncing…" : "Sync Ledger"}</span>
           </button>
         </div>
 

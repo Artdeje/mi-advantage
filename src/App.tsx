@@ -60,10 +60,15 @@ function AppContent() {
   const location = useLocation();
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(db.currentUser);
   const [customization, setCustomization] = useState<Customization | null>(null);
-  const [authChecked, setAuthChecked] = useState(false);
+  const [dashboardReady, setDashboardReady] = useState(false);
+  const handleDashboardReady = useCallback(() => setDashboardReady(true), []);
 
   // Apply the saved (or system) theme before anything renders.
   useEffect(() => { applyTheme(getInitialTheme()); }, []);
+
+  useEffect(() => {
+    setDashboardReady(false);
+  }, [currentUser?.id]);
 
   const loadBranding = useCallback(async () => {
     const cust = await db.getCustomization();
@@ -82,14 +87,13 @@ function AppContent() {
     }
   }, []);
 
-  // Validate stored session token on mount
+  // Validate stored session token on mount (in the background so dashboards only show one loader)
   useEffect(() => {
     const validateSession = async () => {
       if (db.currentUser) {
         try {
           const valid = await getSupabase().validateSession();
           if (!valid) {
-            // Token expired or invalid — clear auth
             db.currentUser = null;
             setCurrentUser(null);
           }
@@ -97,104 +101,119 @@ function AppContent() {
           // Server unreachable — keep local state for offline resilience
         }
       }
-      setAuthChecked(true);
     };
     validateSession();
   }, []);
 
-  useEffect(() => { if (authChecked) loadBranding(); }, [loadBranding, authChecked]);
+  useEffect(() => { loadBranding(); }, [loadBranding]);
 
-  const handleLoginSuccess = (role: "admin" | "shop", redirect?: string) => {
+  const handleLoginSuccess = (_role: "admin" | "shop", redirect?: string) => {
+    setDashboardReady(false);
     setCurrentUser(db.currentUser);
     navigate(redirect || "/dashboard");
   };
 
   const handleLogout = async () => {
     await db.logout();
+    setDashboardReady(false);
     setCurrentUser(null);
     navigate("/login");
   };
 
-  // Render public pages immediately — no session gate. This keeps /scan
-  // and the shop QR login usable even on a cold production start.
-  // Camera apps and chat previews sometimes add a trailing slash or open
-  // /index.html; normalize those so a scanned card still hits the public page
-  // instead of falling through to the auth redirect.
   const requestPath = (() => {
     const p = location.pathname.replace(/\/+$/, "") || "/";
     return p === "/index.html" ? "/" : p;
   })();
+
+  const publicFallback = (
+    <CircularLoader fullScreen size="lg" label="Loading…" />
+  );
+
   if (PUBLIC_PATHS.has(requestPath)) {
     return (
-      <Routes>
-        <Route path="/" element={<WelcomePage />} />
-        <Route path="/scan" element={<CustomerPortal />} />
-        <Route
-          path="/login"
-          element={
-            currentUser ? (
-              <Navigate to="/dashboard" replace />
-            ) : (
-              <LoginPage onLoginSuccess={handleLoginSuccess} />
-            )
-          }
-        />
-        <Route path="/register" element={<RegisterPage onRegistered={() => navigate("/login")} />} />
-        <Route path="/register-shop" element={<ShopRegistrationPage onRegistered={() => navigate("/login")} />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    );
-  }
-
-  // Wait for session validation before rendering protected pages
-  if (!authChecked) {
-    return (
-      <CircularLoader
-        fullScreen
-        size="lg"
-        label="Verifying session…"
-        sublabel="Securing your dashboard connection"
-      />
+      <React.Suspense fallback={publicFallback}>
+        <Routes>
+          <Route path="/" element={<WelcomePage />} />
+          <Route path="/scan" element={<CustomerPortal />} />
+          <Route
+            path="/login"
+            element={
+              currentUser ? (
+                <Navigate to="/dashboard" replace />
+              ) : (
+                <LoginPage onLoginSuccess={handleLoginSuccess} />
+              )
+            }
+          />
+          <Route path="/register" element={<RegisterPage onRegistered={() => navigate("/login")} />} />
+          <Route path="/register-shop" element={<ShopRegistrationPage onRegistered={() => navigate("/login")} />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </React.Suspense>
     );
   }
 
   if (!currentUser) {
     return (
-      <Routes>
-        <Route path="/" element={<WelcomePage />} />
-        <Route path="/scan" element={<CustomerPortal />} />
-        <Route path="/login" element={<LoginPage onLoginSuccess={handleLoginSuccess} />} />
-        <Route path="/register" element={<RegisterPage onRegistered={() => navigate("/login")} />} />
-        <Route path="/register-shop" element={<ShopRegistrationPage onRegistered={() => navigate("/login")} />} />
-        <Route path="*" element={<AuthRedirect />} />
-      </Routes>
+      <React.Suspense fallback={publicFallback}>
+        <Routes>
+          <Route path="/" element={<WelcomePage />} />
+          <Route path="/scan" element={<CustomerPortal />} />
+          <Route path="/login" element={<LoginPage onLoginSuccess={handleLoginSuccess} />} />
+          <Route path="/register" element={<RegisterPage onRegistered={() => navigate("/login")} />} />
+          <Route path="/register-shop" element={<ShopRegistrationPage onRegistered={() => navigate("/login")} />} />
+          <Route path="*" element={<AuthRedirect />} />
+        </Routes>
+      </React.Suspense>
     );
   }
 
-  if (currentUser.role === "shop") {
-    return (
-      <Routes>
-        <Route path="/dashboard" element={<ShopDashboard shopUser={currentUser} onLogout={handleLogout} />} />
-        <Route path="/scan" element={<CustomerPortal />} />
-        <Route path="*" element={<Navigate to="/dashboard" replace />} />
-      </Routes>
-    );
-  }
+  const showDashboardLoader = !dashboardReady;
 
   return (
-    <Routes>
-      <Route path="/dashboard" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
-      <Route path="/admins" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
-      <Route path="/partners" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
-      <Route path="/customers" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
-      <Route path="/referrers" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
-      <Route path="/reports" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
-      <Route path="/customize" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
-      <Route path="/payments" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
-      <Route path="/logs" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} />} />
-      <Route path="/scan" element={<CustomerPortal />} />
-      <Route path="*" element={<Navigate to="/dashboard" replace />} />
-    </Routes>
+    <>
+      {showDashboardLoader && (
+        <div className="fixed inset-0 z-50">
+          <CircularLoader
+            fullScreen
+            size="lg"
+            label={currentUser.role === "shop" ? "Loading partner dashboard…" : "Loading dashboard…"}
+          />
+        </div>
+      )}
+      <React.Suspense fallback={null}>
+        {currentUser.role === "shop" ? (
+          <Routes>
+            <Route
+              path="/dashboard"
+              element={
+                <ShopDashboard
+                  shopUser={currentUser}
+                  onLogout={handleLogout}
+                  onReady={handleDashboardReady}
+                />
+              }
+            />
+            <Route path="/scan" element={<CustomerPortal />} />
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          </Routes>
+        ) : (
+          <Routes>
+            <Route path="/dashboard" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />
+            <Route path="/admins" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />
+            <Route path="/partners" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />
+            <Route path="/customers" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />
+            <Route path="/referrers" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />
+            <Route path="/reports" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />
+            <Route path="/customize" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />
+            <Route path="/payments" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />
+            <Route path="/logs" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />
+            <Route path="/scan" element={<CustomerPortal />} />
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          </Routes>
+        )}
+      </React.Suspense>
+    </>
   );
 }
 
@@ -202,18 +221,7 @@ export default function App() {
   return (
     <AppErrorBoundary>
       <BrowserRouter>
-        <React.Suspense
-          fallback={
-            <CircularLoader
-              fullScreen
-              size="lg"
-              label="Loading…"
-              sublabel="Preparing your workspace"
-            />
-          }
-        >
-          <AppContent />
-        </React.Suspense>
+        <AppContent />
       </BrowserRouter>
     </AppErrorBoundary>
   );

@@ -84,6 +84,11 @@ export default function LoginPage({ onLoginSuccess }: { onLoginSuccess: (role: "
           );
           return;
         }
+        const preload =
+          result.user.role === "admin"
+            ? import("../components/AdminDashboard")
+            : import("../components/ShopDashboard");
+        await preload.catch(() => undefined);
         onLoginSuccess(result.user.role as "admin" | "shop", searchParams.get("redirect") || undefined);
       }
     } catch {
@@ -114,6 +119,11 @@ export default function LoginPage({ onLoginSuccess }: { onLoginSuccess: (role: "
                 );
                 return;
               }
+              const preload =
+                loginResult.user.role === "admin"
+                  ? import("../components/AdminDashboard")
+                  : import("../components/ShopDashboard");
+              await preload.catch(() => undefined);
               onLoginSuccess(
                 loginResult.user.role as "admin" | "shop",
                 searchParams.get("redirect") || undefined

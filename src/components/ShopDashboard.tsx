@@ -20,7 +20,15 @@ import LiveBadge from './LiveBadge';
 import CircularLoader from './CircularLoader';
 import { useLiveRefresh } from '../lib/useLiveRefresh';
 
-export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: string; email: string }; onLogout?: () => void }) {
+export default function ShopDashboard({
+  shopUser,
+  onLogout,
+  onReady,
+}: {
+  shopUser: { id: string; email: string };
+  onLogout?: () => void;
+  onReady?: () => void;
+}) {
   const [shopDetails, setShopDetails] = useState<Shop | null>(null);
   const [customization, setCustomization] = useState<Customization | null>(null);
   const [sales, setSales] = useState<Sale[]>([]);
@@ -349,6 +357,10 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
   useEffect(() => {
     loadData();
   }, [shopUser]);
+
+  useEffect(() => {
+    if (!loading || shopDetails) onReady?.();
+  }, [loading, shopDetails, onReady]);
 
   // --- Live polling (2s) -------------------------------------------------
   // Updates data arrays only: account fields, the profile picture, the scanned
@@ -1106,7 +1118,7 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
   };
 
   if (loading && !shopDetails) {
-    return (
+    return onReady ? null : (
       <CircularLoader
         fullScreen
         size="lg"
@@ -2049,7 +2061,7 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
                     id="settings-logout-btn"
                     type="button"
                     onClick={onLogout}
-                    className="shrink-0 px-4 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 active:scale-95 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900 text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-2"
+                    className="shrink-0 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 active:scale-95 text-white border border-red-600 shadow-sm text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-2"
                   >
                     <LogOut className="w-4 h-4" />
                     <span>Logout</span>
@@ -2450,7 +2462,7 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
                       setMoreMenuOpen(false);
                       onLogout();
                     }}
-                    className="w-full py-2.5 px-4 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 active:scale-[0.98] text-red-600 dark:text-red-400 rounded-2xl text-xs font-bold uppercase tracking-wider border border-red-200 dark:border-red-900 cursor-pointer flex items-center justify-center gap-2 transition-all"
+                    className="w-full py-2.5 px-4 bg-red-600 hover:bg-red-700 active:scale-[0.98] text-white rounded-2xl text-xs font-bold uppercase tracking-wider border border-red-600 shadow-sm cursor-pointer flex items-center justify-center gap-2 transition-all"
                   >
                     <LogOut className="w-4 h-4" />
                     <span>Logout</span>
