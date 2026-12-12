@@ -17,15 +17,153 @@
 // Raw API tokens are NEVER logged or sent back to the browser.
 // ============================================================
 import { randomUUID } from "crypto";
+import dns from "dns/promises";
+import net from "net";
 import { getPool, poolQuery } from "./db";
 import { decryptSecret, encryptSecret, hasExplicitEncryptionKey, maskSecret } from "./security";
 
 export type PawapayEnv = "sandbox" | "live";
+export type PaymentProviderId =
+  | "pawapay"
+  | "mtn"
+  | "airtel"
+  | "stripe"
+  | "irembopay"
+  | "urubutopay"
+  | "custom";
+
+export interface ProviderMeta {
+  id: PaymentProviderId;
+  label: string;
+  sandboxUrl: string;
+  liveUrl: string;
+}
+
+export const PAYMENT_PROVIDERS: Record<PaymentProviderId, ProviderMeta> = {
+  pawapay: {
+    id: "pawapay",
+    label: "PawaPay",
+    sandboxUrl: "https://api.sandbox.pawapay.io",
+    liveUrl: "https://api.pawapay.io",
+  },
+  mtn: {
+    id: "mtn",
+    label: "MTN MoMo",
+    sandboxUrl: "https://sandbox.momodeveloper.mtn.com",
+    liveUrl: "https://momodeveloper.mtn.com",
+  },
+  airtel: {
+    id: "airtel",
+    label: "Airtel Money",
+    sandboxUrl: "https://openapiuat.airtel.africa",
+    liveUrl: "https://openapi.airtel.africa",
+  },
+  stripe: {
+    id: "stripe",
+    label: "Stripe",
+    sandboxUrl: "https://api.stripe.com",
+    liveUrl: "https://api.stripe.com",
+  },
+  irembopay: {
+    id: "irembopay",
+    label: "IremboPay",
+    sandboxUrl: "https://api.sandbox.irembopay.com",
+    liveUrl: "https://api.irembopay.com",
+  },
+  urubutopay: {
+    id: "urubutopay",
+    label: "UrubutoPay",
+    sandboxUrl: "https://sandbox.urubutopay.rw",
+    liveUrl: "https://urubutopay.rw",
+  },
+  custom: {
+    id: "custom",
+    label: "Custom Provider",
+    sandboxUrl: "",
+    liveUrl: "",
+  },
+};
+
+export function normalizePaymentProvider(raw: unknown): PaymentProviderId {
+  const s = String(raw || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+  if (s === "mtn" || s === "mtnmomo") return "mtn";
+  if (s === "airtel" || s === "airtelmoney") return "airtel";
+  if (s === "stripe") return "stripe";
+  if (s === "irembopay" || s === "irembo") return "irembopay";
+  if (s === "urubutopay" || s === "urubuto") return "urubutopay";
+  if (s === "custom" || s === "other") return "custom";
+  return "pawapay";
+}
+
+function isPrivateIpAddress(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/i, "");
+  if (net.isIPv4(clean)) {
+    const [a, b] = clean.split(".").map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(clean)) {
+    const low = clean.toLowerCase();
+    if (low === "::" || low === "::1") return true;
+    if (low.startsWith("fc") || low.startsWith("fd")) return true;
+    if (/^fe[89ab]/.test(low)) return true;
+    return false;
+  }
+  return true;
+}
+
+export async function validateProviderBaseUrl(raw: unknown): Promise<string> {
+  const trimmed = String(raw ?? "").trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new PawapayError("Base URL must be a valid https:// URL.", 400);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new PawapayError("Provider Base URL must start with https://.", 400);
+  }
+  if (parsed.username || parsed.password) {
+    throw new PawapayError("Provider Base URL must not contain credentials.", 400);
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (
+    !hostname ||
+    hostname === "localhost" ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".internal") ||
+    hostname.endsWith(".localhost") ||
+    net.isIP(hostname) !== 0
+  ) {
+    throw new PawapayError("Private or IP-literal Base URLs are not allowed.", 400);
+  }
+  let addrs: { address: string }[];
+  try {
+    addrs = await dns.lookup(hostname, { all: true });
+  } catch {
+    throw new PawapayError(`Could not resolve provider host "${hostname}".`, 400);
+  }
+  if (!addrs || addrs.length === 0 || addrs.some((a) => isPrivateIpAddress(a.address))) {
+    throw new PawapayError("Provider Base URL resolves to a restricted network address.", 400);
+  }
+  return parsed.origin + (parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/, ""));
+}
 
 export interface PawapayConfig {
   id?: string;
   name?: string;
-  provider?: string;
+  provider?: PaymentProviderId | string;
+  providerLabel?: string;
+  apiUser?: string;
+  hasSavedSecret?: boolean;
+  secretHint?: string;
+  customBaseUrl?: string;
   isActive?: boolean;
   feePercent?: number;
   configured: boolean;
@@ -52,7 +190,12 @@ export interface PawapayConfig {
 export interface PaymentApiEntry extends PawapayConfig {
   id: string;
   name: string;
-  provider: string;
+  provider: PaymentProviderId | string;
+  providerLabel: string;
+  apiUser: string;
+  hasSavedSecret: boolean;
+  secretHint: string;
+  customBaseUrl: string;
   isActive: boolean;
   feePercent: number;
   createdAt: string | null;
@@ -71,6 +214,7 @@ interface CachedRuntime {
   expiresAt: number;
   config: PawapayConfig;
   token: string;
+  secret: string;
 }
 
 let cachedRuntime: CachedRuntime | null = null;
@@ -89,9 +233,9 @@ export function cleanApiTokenInput(raw: unknown): string {
 }
 
 export function validateApiTokenInput(token: string): string | null {
-  if (token.length < 8) return "API token looks too short (minimum 8 characters).";
-  if (token.length > 8192) return "API token is too long (maximum 8192 characters).";
-  if (/[\s\r\n\x00-\x1f]/.test(token)) return "API token must not contain spaces or line breaks.";
+  if (token.length < 8) return "API key/token looks too short (minimum 8 characters).";
+  if (token.length > 8192) return "API key/token is too long (maximum 8192 characters).";
+  if (/[\s\r\n\x00-\x1f]/.test(token)) return "API key/token must not contain spaces or line breaks.";
   return null;
 }
 
@@ -167,9 +311,14 @@ export function ensurePaymentSettingsTable(): Promise<void> {
           id VARCHAR(50) PRIMARY KEY,
           name VARCHAR(120) NOT NULL DEFAULT '',
           provider VARCHAR(50) NOT NULL DEFAULT 'pawapay',
+          provider_label VARCHAR(120) NOT NULL DEFAULT '',
+          base_url VARCHAR(255) NOT NULL DEFAULT '',
+          api_user VARCHAR(255) NOT NULL DEFAULT '',
           env VARCHAR(20) NOT NULL DEFAULT 'sandbox',
           api_token_enc TEXT NULL,
           token_hint VARCHAR(32) NOT NULL DEFAULT '',
+          api_secret_enc TEXT NULL,
+          secret_hint VARCHAR(32) NOT NULL DEFAULT '',
           enabled TINYINT(1) NOT NULL DEFAULT 1,
           customer_message VARCHAR(22) NOT NULL DEFAULT 'Mi Advantage Referral',
           deposits_enabled TINYINT(1) NOT NULL DEFAULT 1,
@@ -184,6 +333,11 @@ export function ensurePaymentSettingsTable(): Promise<void> {
       `);
       const extraCols: [string, string][] = [
         ["name", "VARCHAR(120) NOT NULL DEFAULT ''"],
+        ["provider_label", "VARCHAR(120) NOT NULL DEFAULT ''"],
+        ["base_url", "VARCHAR(255) NOT NULL DEFAULT ''"],
+        ["api_user", "VARCHAR(255) NOT NULL DEFAULT ''"],
+        ["api_secret_enc", "TEXT NULL"],
+        ["secret_hint", "VARCHAR(32) NOT NULL DEFAULT ''"],
         ["deposits_enabled", "TINYINT(1) NOT NULL DEFAULT 1"],
         ["subscription_fee_rwf", "INT NOT NULL DEFAULT 1000"],
         ["deposit_message", "VARCHAR(22) NOT NULL DEFAULT 'Mi Advantage Card'"],
@@ -224,10 +378,18 @@ export function ensurePaymentSettingsTable(): Promise<void> {
   return tableReadyPromise;
 }
 
+function resolveProviderBaseUrl(provider: PaymentProviderId, env: PawapayEnv, customBaseUrl = ""): string {
+  if (provider === "pawapay") {
+    const override = (process.env.PAWAPAY_BASE_URL || "").trim().replace(/\/+$/, "");
+    if (override) return override;
+  }
+  if (customBaseUrl.trim()) return customBaseUrl.trim().replace(/\/+$/, "");
+  const meta = PAYMENT_PROVIDERS[provider] || PAYMENT_PROVIDERS.pawapay;
+  return env === "live" ? meta.liveUrl : meta.sandboxUrl;
+}
+
 function resolveBaseUrl(env: PawapayEnv): string {
-  // Base URL override is strictly server-side env (never accepted from dashboard input to prevent SSRF).
-  const override = (process.env.PAWAPAY_BASE_URL || "").trim().replace(/\/+$/, "");
-  return override || (env === "live" ? LIVE_URL : SANDBOX_URL);
+  return resolveProviderBaseUrl("pawapay", env, "");
 }
 
 /** Synchronous snapshot of env-only fallback (prefer `loadPawapayConfig()` for DB + env). */
@@ -249,18 +411,24 @@ function mapRowToConfigAndToken(
   envMode: PawapayEnv,
   envToken: string,
   allowEnvFallback: boolean,
-): { entry: PaymentApiEntry; token: string } {
+): { entry: PaymentApiEntry; token: string; secret: string } {
   let id = "pawapay";
-  let provider = "pawapay";
+  let provider: PaymentProviderId = "pawapay";
+  let providerLabel = PAYMENT_PROVIDERS.pawapay.label;
+  let customBaseUrl = "";
+  let apiUser = "";
   let enabled = true;
   let depositsEnabled = true;
   let subscriptionFeeRwf = DEFAULT_SUBSCRIPTION_FEE_RWF;
   let depositMessage = DEFAULT_DEPOSIT_MESSAGE;
   let env: PawapayEnv = envMode;
   let token = allowEnvFallback ? envToken : "";
+  let secret = "";
   let source: "database" | "env" | "none" = allowEnvFallback && envToken ? "env" : "none";
   let hasSavedToken = false;
+  let hasSavedSecret = false;
   let tokenHint = allowEnvFallback && envToken ? maskSecret(envToken) : "";
+  let secretHint = "";
   let customerMessage = DEFAULT_CUSTOMER_MESSAGE;
   let updatedBy = "";
   let updatedAt: string | null = null;
@@ -272,7 +440,11 @@ function mapRowToConfigAndToken(
 
   if (row) {
     id = String(row.id || "pawapay");
-    provider = String(row.provider || "pawapay");
+    provider = normalizePaymentProvider(row.provider);
+    providerLabel =
+      String(row.provider_label || "").trim() || PAYMENT_PROVIDERS[provider].label;
+    customBaseUrl = String(row.base_url || "").trim();
+    apiUser = String(row.api_user || "").trim();
     enabled = Number(row.enabled) !== 0;
     depositsEnabled = row.deposits_enabled === undefined ? true : Number(row.deposits_enabled) !== 0;
     const fee = Number(row.subscription_fee_rwf);
@@ -284,12 +456,13 @@ function mapRowToConfigAndToken(
     feePercent = Number.isFinite(fp) && fp >= 0 && fp <= 100 ? Math.round(fp * 100) / 100 : 0;
     depositMessage = validateCustomerMessage(row.deposit_message, DEFAULT_DEPOSIT_MESSAGE, "Deposit statement message").value;
     env = normalizePawapayEnv(row.env || envMode);
-    name = String(row.name || "").trim() || (env === "live" ? "PawaPay Live" : "PawaPay Sandbox");
+    name = String(row.name || "").trim() || `${providerLabel} ${env === "live" ? "Live" : "Sandbox"}`;
     isActive = row.is_active === undefined ? id === "pawapay" : Number(row.is_active) !== 0;
     customerMessage = validateCustomerMessage(row.customer_message).value;
     updatedBy = String(row.updated_by || "");
     updatedAt = row.updated_at ? new Date(row.updated_at).toISOString() : null;
     createdAt = row.created_at ? new Date(row.created_at).toISOString() : null;
+
     const rawEnc = String(row.api_token_enc || "").trim();
     hasSavedToken = Boolean(rawEnc);
     if (hasSavedToken) {
@@ -304,7 +477,7 @@ function mapRowToConfigAndToken(
         source = "database";
         tokenHint = String(row.token_hint || maskSecret(dec));
       }
-    } else if (allowEnvFallback && envToken) {
+    } else if (provider === "pawapay" && allowEnvFallback && envToken) {
       token = envToken;
       source = "env";
       tokenHint = maskSecret(envToken);
@@ -313,26 +486,48 @@ function mapRowToConfigAndToken(
       source = "none";
       tokenHint = "";
     }
+
+    const rawSecretEnc = String(row.api_secret_enc || "").trim();
+    hasSavedSecret = Boolean(rawSecretEnc);
+    if (hasSavedSecret) {
+      const decSec = decryptSecret(rawSecretEnc);
+      if (decSec === null) {
+        decryptError = true;
+        secret = "";
+        secretHint = String(row.secret_hint || "••••");
+      } else {
+        secret = decSec;
+        secretHint = String(row.secret_hint || maskSecret(decSec));
+      }
+    }
   }
+
+  const hasCredential = Boolean(token || secret || (provider !== "pawapay" && apiUser));
+  if (hasSavedSecret && source === "none") source = "database";
 
   return {
     entry: {
       id,
       name,
       provider,
+      providerLabel,
+      apiUser,
+      hasSavedSecret,
+      secretHint,
+      customBaseUrl,
       isActive,
       feePercent,
-      configured: enabled && Boolean(token),
+      configured: enabled && hasCredential,
       enabled,
-      depositsConfigured: depositsEnabled && Boolean(token),
+      depositsConfigured: depositsEnabled && hasCredential,
       depositsEnabled,
       subscriptionFeeRwf,
       depositMessage,
       env,
-      baseUrl: resolveBaseUrl(env),
+      baseUrl: resolveProviderBaseUrl(provider, env, customBaseUrl),
       source,
       hasSavedToken,
-      hasEnvToken: Boolean(envToken),
+      hasEnvToken: provider === "pawapay" && Boolean(envToken),
       tokenHint,
       customerMessage,
       updatedBy,
@@ -342,21 +537,36 @@ function mapRowToConfigAndToken(
       encryptionKeyConfigured: hasExplicitEncryptionKey(),
     },
     token,
+    secret,
   };
 }
+
+const SELECT_API_COLS =
+  "id, name, provider, provider_label, base_url, api_user, env, api_token_enc, token_hint, api_secret_enc, secret_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active, updated_by, created_at, updated_at";
 
 async function resolveRuntime(opts?: {
   skipCache?: boolean;
   overrideToken?: string;
+  overrideSecret?: string;
   overrideEnv?: PawapayEnv;
+  overrideProvider?: PaymentProviderId;
+  overrideBaseUrl?: string;
+  overrideApiUser?: string;
   apiId?: string;
-}): Promise<{ config: PawapayConfig; token: string }> {
+}): Promise<{ config: PawapayConfig; token: string; secret: string }> {
   const now = Date.now();
   const hasExplicitRow = Boolean(opts?.apiId);
-  const hasOverride = opts?.overrideToken !== undefined || opts?.overrideEnv !== undefined || hasExplicitRow;
+  const hasOverride =
+    opts?.overrideToken !== undefined ||
+    opts?.overrideSecret !== undefined ||
+    opts?.overrideEnv !== undefined ||
+    opts?.overrideProvider !== undefined ||
+    opts?.overrideBaseUrl !== undefined ||
+    opts?.overrideApiUser !== undefined ||
+    hasExplicitRow;
 
   if (!hasOverride && !opts?.skipCache && cachedRuntime && cachedRuntime.expiresAt > now) {
-    return { config: cachedRuntime.config, token: cachedRuntime.token };
+    return { config: cachedRuntime.config, token: cachedRuntime.token, secret: cachedRuntime.secret };
   }
 
   const envToken = cleanApiTokenInput(process.env.PAWAPAY_API_TOKEN || "");
@@ -366,12 +576,9 @@ async function resolveRuntime(opts?: {
   try {
     await ensurePaymentSettingsTable();
     const [rows]: any = hasExplicitRow
-      ? await poolQuery(
-          "SELECT id, name, provider, env, api_token_enc, token_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active, updated_by, created_at, updated_at FROM payment_settings WHERE id = ? LIMIT 1",
-          [opts!.apiId],
-        )
+      ? await poolQuery(`SELECT ${SELECT_API_COLS} FROM payment_settings WHERE id = ? LIMIT 1`, [opts!.apiId])
       : await poolQuery(
-          "SELECT id, name, provider, env, api_token_enc, token_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active, updated_by, created_at, updated_at FROM payment_settings ORDER BY is_active DESC, (id = 'pawapay') DESC, updated_at DESC LIMIT 1",
+          `SELECT ${SELECT_API_COLS} FROM payment_settings ORDER BY is_active DESC, (id = 'pawapay') DESC, updated_at DESC LIMIT 1`,
         );
     row = rows?.[0] || null;
   } catch (e: any) {
@@ -383,7 +590,7 @@ async function resolveRuntime(opts?: {
     throw new PawapayError("Payment API configuration not found.", 404);
   }
 
-  const { entry: baseConfig, token } = mapRowToConfigAndToken(
+  const { entry: baseConfig, token, secret } = mapRowToConfigAndToken(
     row,
     envMode,
     envToken,
@@ -391,21 +598,31 @@ async function resolveRuntime(opts?: {
   );
 
   if (!hasOverride) {
-    cachedRuntime = { expiresAt: now + CACHE_TTL_MS, config: baseConfig, token };
-    return { config: baseConfig, token };
+    cachedRuntime = { expiresAt: now + CACHE_TTL_MS, config: baseConfig, token, secret };
+    return { config: baseConfig, token, secret };
   }
 
+  const testProvider = opts?.overrideProvider ?? normalizePaymentProvider(baseConfig.provider);
   const testEnv = opts?.overrideEnv ?? baseConfig.env;
+  const testCustomBase = opts?.overrideBaseUrl !== undefined ? opts.overrideBaseUrl : (baseConfig.customBaseUrl || "");
   const testToken = opts?.overrideToken !== undefined ? opts.overrideToken : token;
+  const testSecret = opts?.overrideSecret !== undefined ? opts.overrideSecret : secret;
+  const testApiUser = opts?.overrideApiUser !== undefined ? opts.overrideApiUser : (baseConfig.apiUser || "");
+  const hasCred = Boolean(testToken || testSecret || (testProvider !== "pawapay" && testApiUser));
   return {
     config: {
       ...baseConfig,
+      provider: testProvider,
+      providerLabel: baseConfig.providerLabel || PAYMENT_PROVIDERS[testProvider].label,
+      apiUser: testApiUser,
+      customBaseUrl: testCustomBase,
       env: testEnv,
-      baseUrl: resolveBaseUrl(testEnv),
-      configured: Boolean(testToken),
-      depositsConfigured: Boolean(testToken),
+      baseUrl: resolveProviderBaseUrl(testProvider, testEnv, testCustomBase),
+      configured: hasCred,
+      depositsConfigured: hasCred,
     },
     token: testToken,
+    secret: testSecret,
   };
 }
 
@@ -415,6 +632,7 @@ export async function loadPawapayConfig(skipCache = false): Promise<PawapayConfi
 }
 
 export function hasActivePawapayToken(cfg: PawapayConfig): boolean {
+  if (cfg.provider && cfg.provider !== "pawapay") return false;
   return (cfg.hasSavedToken && !cfg.decryptError) || (!cfg.hasSavedToken && cfg.hasEnvToken);
 }
 
@@ -423,18 +641,18 @@ export async function listPaymentApis(): Promise<PaymentApiEntry[]> {
   const envToken = cleanApiTokenInput(process.env.PAWAPAY_API_TOKEN || "");
   const envMode = normalizePawapayEnv(process.env.PAWAPAY_ENV);
   const [rows]: any = await poolQuery(
-    "SELECT id, name, provider, env, api_token_enc, token_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active, updated_by, created_at, updated_at FROM payment_settings ORDER BY is_active DESC, (id = 'pawapay') DESC, updated_at DESC",
+    `SELECT ${SELECT_API_COLS} FROM payment_settings ORDER BY is_active DESC, (id = 'pawapay') DESC, updated_at DESC`,
   );
   if (!rows || rows.length === 0) {
     const defaultName = envMode === "live" ? "PawaPay Live" : "PawaPay Sandbox";
     await poolQuery(
       `INSERT IGNORE INTO payment_settings
-         (id, name, provider, env, api_token_enc, token_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active, updated_by)
-       VALUES ('pawapay', ?, 'pawapay', ?, NULL, '', 1, ?, 1, ?, ?, 0.00, 1, '')`,
+         (id, name, provider, provider_label, env, api_token_enc, token_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active, updated_by)
+       VALUES ('pawapay', ?, 'pawapay', 'PawaPay', ?, NULL, '', 1, ?, 1, ?, ?, 0.00, 1, '')`,
       [defaultName, envMode, DEFAULT_CUSTOMER_MESSAGE, DEFAULT_SUBSCRIPTION_FEE_RWF, DEFAULT_DEPOSIT_MESSAGE],
     );
     const [seeded]: any = await poolQuery(
-      "SELECT id, name, provider, env, api_token_enc, token_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active, updated_by, created_at, updated_at FROM payment_settings ORDER BY is_active DESC, updated_at DESC",
+      `SELECT ${SELECT_API_COLS} FROM payment_settings ORDER BY is_active DESC, updated_at DESC`,
     );
     return (seeded || []).map((r: any) => mapRowToConfigAndToken(r, envMode, envToken, Number(r.is_active) === 1).entry);
   }
@@ -446,6 +664,11 @@ export async function listPaymentApis(): Promise<PaymentApiEntry[]> {
 export async function savePaymentApiEntry(input: {
   id?: string;
   name?: string;
+  provider?: string;
+  providerLabel?: string;
+  baseUrl?: string;
+  apiUser?: string;
+  apiSecret?: string;
   env: PawapayEnv;
   enabled: boolean;
   depositsEnabled?: boolean;
@@ -469,7 +692,7 @@ export async function savePaymentApiEntry(input: {
 
   if (!isCreate) {
     const [existingRows]: any = await poolQuery(
-      "SELECT id, name, api_token_enc, token_hint, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active FROM payment_settings WHERE id = ? LIMIT 1",
+      `SELECT ${SELECT_API_COLS} FROM payment_settings WHERE id = ? LIMIT 1`,
       [targetId],
     );
     existing = existingRows?.[0] || null;
@@ -480,7 +703,34 @@ export async function savePaymentApiEntry(input: {
     targetId = `api-${randomUUID().slice(0, 8)}`;
   }
 
-  const defaultName = `PawaPay ${env === "live" ? "Live" : "Sandbox"}`;
+  const provider =
+    input.provider !== undefined
+      ? normalizePaymentProvider(input.provider)
+      : normalizePaymentProvider(existing?.provider);
+
+  const rawLabel =
+    input.providerLabel !== undefined
+      ? String(input.providerLabel).trim().slice(0, 120)
+      : String(existing?.provider_label || "").trim();
+  const providerLabel =
+    provider === "custom"
+      ? rawLabel || PAYMENT_PROVIDERS.custom.label
+      : PAYMENT_PROVIDERS[provider].label;
+
+  const baseUrl =
+    input.baseUrl !== undefined
+      ? await validateProviderBaseUrl(input.baseUrl)
+      : String(existing?.base_url || "").trim();
+  if (provider === "custom" && !baseUrl) {
+    throw new PawapayError("Custom Provider requires a valid https:// Base URL.", 400);
+  }
+
+  const apiUser =
+    input.apiUser !== undefined
+      ? String(input.apiUser).trim().slice(0, 255)
+      : String(existing?.api_user || "").trim();
+
+  const defaultName = `${providerLabel} ${env === "live" ? "Live" : "Sandbox"}`;
   const nameRaw = input.name !== undefined ? input.name : existing?.name || defaultName;
   const nameCheck = validateApiName(nameRaw, defaultName);
   if (nameCheck.error) throw new PawapayError(nameCheck.error, 400);
@@ -524,6 +774,17 @@ export async function savePaymentApiEntry(input: {
     tokenUpdated = true;
   }
 
+  let apiSecretEnc: string | null = existing?.api_secret_enc ?? null;
+  let secretHint: string = String(existing?.secret_hint || "");
+  if (input.apiSecret !== undefined && input.apiSecret.trim() !== "") {
+    const cleanedSec = input.apiSecret.trim();
+    const err = validateApiTokenInput(cleanedSec);
+    if (err) throw new PawapayError(err.replace("API key/token", "API secret"), 400);
+    apiSecretEnc = encryptSecret(cleanedSec);
+    secretHint = maskSecret(cleanedSec);
+    tokenUpdated = true;
+  }
+
   const [activeRows]: any = await poolQuery("SELECT id FROM payment_settings WHERE is_active = 1 LIMIT 1");
   const hasAnyActive = Boolean(activeRows?.length);
   const nextActiveFlag =
@@ -546,13 +807,19 @@ export async function savePaymentApiEntry(input: {
     }
     await conn.query(
       `INSERT INTO payment_settings
-         (id, name, provider, env, api_token_enc, token_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active, updated_by, updated_at)
-       VALUES (?, ?, 'pawapay', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP(3))
+         (id, name, provider, provider_label, base_url, api_user, env, api_token_enc, token_hint, api_secret_enc, secret_hint, enabled, customer_message, deposits_enabled, subscription_fee_rwf, deposit_message, fee_percent, is_active, updated_by, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP(3))
        ON DUPLICATE KEY UPDATE
          name = VALUES(name),
+         provider = VALUES(provider),
+         provider_label = VALUES(provider_label),
+         base_url = VALUES(base_url),
+         api_user = VALUES(api_user),
          env = VALUES(env),
          api_token_enc = VALUES(api_token_enc),
          token_hint = VALUES(token_hint),
+         api_secret_enc = VALUES(api_secret_enc),
+         secret_hint = VALUES(secret_hint),
          enabled = VALUES(enabled),
          customer_message = VALUES(customer_message),
          deposits_enabled = VALUES(deposits_enabled),
@@ -565,9 +832,15 @@ export async function savePaymentApiEntry(input: {
       [
         targetId,
         nameCheck.value,
+        provider,
+        providerLabel,
+        baseUrl,
+        apiUser,
         env,
         apiTokenEnc,
         tokenHint,
+        apiSecretEnc,
+        secretHint,
         enabledFlag,
         msgCheck.value,
         depositsEnabledFlag,
@@ -600,6 +873,11 @@ export async function savePawapaySettings(input: {
   subscriptionFeeRwf?: number;
   feePercent?: number;
   name?: string;
+  provider?: string;
+  providerLabel?: string;
+  baseUrl?: string;
+  apiUser?: string;
+  apiSecret?: string;
   depositMessage?: string;
   apiToken?: string;
   customerMessage?: string;
@@ -652,7 +930,7 @@ export async function clearPaymentApiToken(id: string, updatedBy: string): Promi
   await ensurePaymentSettingsTable();
   const [upd]: any = await poolQuery(
     `UPDATE payment_settings
-        SET api_token_enc = NULL, token_hint = '', updated_by = ?, updated_at = CURRENT_TIMESTAMP(3)
+        SET api_token_enc = NULL, token_hint = '', api_secret_enc = NULL, secret_hint = '', updated_by = ?, updated_at = CURRENT_TIMESTAMP(3)
       WHERE id = ?`,
     [updatedBy.slice(0, 255), id],
   );
@@ -1217,9 +1495,14 @@ export async function getRwandaDepositProviders(authOverride?: FetchAuthOpts): P
 export async function testPawapayConnection(opts?: {
   apiId?: string;
   apiToken?: string;
+  apiSecret?: string;
+  apiUser?: string;
+  baseUrl?: string;
+  provider?: string;
   env?: PawapayEnv;
 }): Promise<{
   ok: boolean;
+  provider?: string;
   env: PawapayEnv;
   baseUrl: string;
   companyName?: string;
@@ -1236,6 +1519,7 @@ export async function testPawapayConnection(opts?: {
   warnings: string[];
   error?: string;
 }> {
+  const overrideProvider = opts?.provider ? normalizePaymentProvider(opts.provider) : undefined;
   let overrideToken: string | undefined;
   if (opts?.apiToken !== undefined && opts.apiToken.trim() !== "") {
     const cleaned = cleanApiTokenInput(opts.apiToken);
@@ -1244,8 +1528,9 @@ export async function testPawapayConnection(opts?: {
       const env = normalizePawapayEnv(opts.env);
       return {
         ok: false,
+        provider: overrideProvider,
         env,
-        baseUrl: resolveBaseUrl(env),
+        baseUrl: resolveProviderBaseUrl(overrideProvider || "pawapay", env),
         enabledOps: [],
         depositsReady: false,
         payoutsReady: false,
@@ -1260,18 +1545,267 @@ export async function testPawapayConnection(opts?: {
     }
     overrideToken = cleaned;
   }
+
+  let overrideSecret: string | undefined;
+  if (opts?.apiSecret !== undefined && opts.apiSecret.trim() !== "") {
+    const cleanedSec = opts.apiSecret.trim();
+    const err = validateApiTokenInput(cleanedSec);
+    if (err) {
+      const env = normalizePawapayEnv(opts.env);
+      return {
+        ok: false,
+        provider: overrideProvider,
+        env,
+        baseUrl: resolveProviderBaseUrl(overrideProvider || "pawapay", env),
+        enabledOps: [],
+        depositsReady: false,
+        payoutsReady: false,
+        depositProviders: [],
+        payoutProviders: [],
+        providers: [],
+        rwaBalance: null,
+        balances: [],
+        warnings: [],
+        error: err.replace("API key/token", "API secret"),
+      };
+    }
+    overrideSecret = cleanedSec;
+  }
+
+  let overrideBaseUrl: string | undefined;
+  if (opts?.baseUrl !== undefined && opts.baseUrl.trim() !== "") {
+    overrideBaseUrl = await validateProviderBaseUrl(opts.baseUrl);
+  }
+
   const overrideEnv = opts?.env ? normalizePawapayEnv(opts.env) : undefined;
+  const runtime = await resolveRuntime({
+    apiId: opts?.apiId,
+    overrideToken,
+    overrideSecret,
+    overrideEnv,
+    overrideProvider,
+    overrideBaseUrl,
+    overrideApiUser: opts?.apiUser,
+  });
+
+  const provider = normalizePaymentProvider(runtime.config.provider);
+  const providerLabel = runtime.config.providerLabel || PAYMENT_PROVIDERS[provider].label;
+  const baseUrl = runtime.config.baseUrl;
+  const token = runtime.token;
+  const secret = runtime.secret;
+  const apiUser = runtime.config.apiUser || "";
+
+  if (provider === "stripe") {
+    if (!token) {
+      return {
+        ok: false, provider, env: runtime.config.env, baseUrl,
+        enabledOps: [], depositsReady: false, payoutsReady: false,
+        depositProviders: [], payoutProviders: [], providers: [], rwaBalance: null, balances: [], warnings: [],
+        error: "Stripe Secret Key (sk_test_... / sk_live_...) is required.",
+      };
+    }
+    try {
+      const res = await fetch(`${baseUrl}/v1/balance`, {
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(12000),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          ok: false, provider, env: runtime.config.env, baseUrl,
+          enabledOps: [], depositsReady: false, payoutsReady: false,
+          depositProviders: [], payoutProviders: [], providers: [], rwaBalance: null, balances: [], warnings: [],
+          error: data?.error?.message || `Stripe rejected the Secret Key (HTTP ${res.status}).`,
+        };
+      }
+      const balances: WalletBalance[] = Array.isArray(data?.available)
+        ? data.available.map((b: any) => ({
+            country: "GLOBAL",
+            currency: String(b.currency || "USD").toUpperCase(),
+            balance: String((Number(b.amount) || 0) / 100),
+          }))
+        : [];
+      return {
+        ok: true,
+        provider,
+        env: runtime.config.env,
+        baseUrl,
+        companyName: "Stripe",
+        enabledOps: ["DEPOSIT"],
+        depositsReady: true,
+        payoutsReady: false,
+        depositProviders: [{ provider: "STRIPE", displayName: "Stripe Cards", status: "OPERATIONAL" }],
+        payoutProviders: [],
+        providers: [],
+        rwaBalance: null,
+        balances,
+        warnings: [],
+      };
+    } catch (e: any) {
+      return {
+        ok: false, provider, env: runtime.config.env, baseUrl,
+        enabledOps: [], depositsReady: false, payoutsReady: false,
+        depositProviders: [], payoutProviders: [], providers: [], rwaBalance: null, balances: [], warnings: [],
+        error: e?.message || "Could not reach Stripe API.",
+      };
+    }
+  }
+
+  if (provider === "mtn") {
+    if (!token) {
+      return {
+        ok: false, provider, env: runtime.config.env, baseUrl,
+        enabledOps: [], depositsReady: false, payoutsReady: false,
+        depositProviders: [], payoutProviders: [], providers: [], rwaBalance: null, balances: [], warnings: [],
+        error: "MTN Subscription Key (Ocp-Apim-Subscription-Key) is required.",
+      };
+    }
+    if (apiUser && secret) {
+      try {
+        const auth = Buffer.from(`${apiUser}:${secret}`, "utf8").toString("base64");
+        const res = await fetch(`${baseUrl}/collection/token/`, {
+          method: "POST",
+          headers: {
+            "Ocp-Apim-Subscription-Key": token,
+            Authorization: `Basic ${auth}`,
+            Accept: "application/json",
+          },
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!res.ok) {
+          const txt = await res.text().catch(() => "");
+          return {
+            ok: false, provider, env: runtime.config.env, baseUrl,
+            enabledOps: [], depositsReady: false, payoutsReady: false,
+            depositProviders: [], payoutProviders: [], providers: [], rwaBalance: null, balances: [], warnings: [],
+            error: `MTN MoMo rejected credentials (HTTP ${res.status})${txt ? `: ${txt.slice(0, 120)}` : "."}`,
+          };
+        }
+        return {
+          ok: true, provider, env: runtime.config.env, baseUrl, companyName: "MTN MoMo OpenAPI",
+          enabledOps: ["DEPOSIT"], depositsReady: true, payoutsReady: false,
+          depositProviders: [{ provider: "MTN_MOMO_RWA", displayName: "MTN MoMo", status: "OPERATIONAL" }],
+          payoutProviders: [], providers: [], rwaBalance: null, balances: [], warnings: [],
+        };
+      } catch (e: any) {
+        return {
+          ok: false, provider, env: runtime.config.env, baseUrl,
+          enabledOps: [], depositsReady: false, payoutsReady: false,
+          depositProviders: [], payoutProviders: [], providers: [], rwaBalance: null, balances: [], warnings: [],
+          error: e?.message || "Could not reach MTN MoMo API.",
+        };
+      }
+    }
+    return {
+      ok: true, provider, env: runtime.config.env, baseUrl, companyName: "MTN MoMo (Credentials Saved)",
+      enabledOps: ["DEPOSIT"], depositsReady: true, payoutsReady: false,
+      depositProviders: [{ provider: "MTN_MOMO_RWA", displayName: "MTN MoMo", status: "OPERATIONAL" }],
+      payoutProviders: [], providers: [], rwaBalance: null, balances: [],
+      warnings: ["Add API User (UUID) and API Key/Secret to verify live MTN OAuth token generation."],
+    };
+  }
+
+  if (provider === "airtel") {
+    if (!apiUser || !secret) {
+      if (!token) {
+        return {
+          ok: false, provider, env: runtime.config.env, baseUrl,
+          enabledOps: [], depositsReady: false, payoutsReady: false,
+          depositProviders: [], payoutProviders: [], providers: [], rwaBalance: null, balances: [], warnings: [],
+          error: "Airtel Client ID and Client Secret (or API Token) are required.",
+        };
+      }
+      return {
+        ok: true, provider, env: runtime.config.env, baseUrl, companyName: "Airtel Money (Token Saved)",
+        enabledOps: ["DEPOSIT"], depositsReady: true, payoutsReady: false,
+        depositProviders: [{ provider: "AIRTEL_RWA", displayName: "Airtel Money", status: "OPERATIONAL" }],
+        payoutProviders: [], providers: [], rwaBalance: null, balances: [], warnings: [],
+      };
+    }
+    try {
+      const res = await fetch(`${baseUrl}/auth/oauth2/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ client_id: apiUser, client_secret: secret, grant_type: "client_credentials" }),
+        signal: AbortSignal.timeout(12000),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.access_token) {
+        return {
+          ok: false, provider, env: runtime.config.env, baseUrl,
+          enabledOps: [], depositsReady: false, payoutsReady: false,
+          depositProviders: [], payoutProviders: [], providers: [], rwaBalance: null, balances: [], warnings: [],
+          error: data?.error_description || data?.message || `Airtel Money rejected Client ID / Secret (HTTP ${res.status}).`,
+        };
+      }
+      return {
+        ok: true, provider, env: runtime.config.env, baseUrl, companyName: "Airtel Money OpenAPI",
+        enabledOps: ["DEPOSIT"], depositsReady: true, payoutsReady: false,
+        depositProviders: [{ provider: "AIRTEL_RWA", displayName: "Airtel Money", status: "OPERATIONAL" }],
+        payoutProviders: [], providers: [], rwaBalance: null, balances: [], warnings: [],
+      };
+    } catch (e: any) {
+      return {
+        ok: false, provider, env: runtime.config.env, baseUrl,
+        enabledOps: [], depositsReady: false, payoutsReady: false,
+        depositProviders: [], payoutProviders: [], providers: [], rwaBalance: null, balances: [], warnings: [],
+        error: e?.message || "Could not reach Airtel Money API.",
+      };
+    }
+  }
+
+  if (provider === "irembopay" || provider === "urubutopay" || provider === "custom") {
+    if (!token && !secret && !apiUser) {
+      return {
+        ok: false, provider, env: runtime.config.env, baseUrl,
+        enabledOps: [], depositsReady: false, payoutsReady: false,
+        depositProviders: [], payoutProviders: [], providers: [], rwaBalance: null, balances: [], warnings: [],
+        error: `Enter ${providerLabel} credentials before testing.`,
+      };
+    }
+    if (!baseUrl) {
+      return {
+        ok: false, provider, env: runtime.config.env, baseUrl: "",
+        enabledOps: [], depositsReady: false, payoutsReady: false,
+        depositProviders: [], payoutProviders: [], providers: [], rwaBalance: null, balances: [], warnings: [],
+        error: "Provider Base URL is required.",
+      };
+    }
+    try {
+      const res = await fetch(baseUrl, { method: "HEAD", signal: AbortSignal.timeout(8000) });
+      return {
+        ok: true,
+        provider,
+        env: runtime.config.env,
+        baseUrl,
+        companyName: `${providerLabel} (HTTP ${res.status})`,
+        enabledOps: ["DEPOSIT"],
+        depositsReady: true,
+        payoutsReady: false,
+        depositProviders: [{ provider: provider.toUpperCase(), displayName: providerLabel, status: "OPERATIONAL" }],
+        payoutProviders: [],
+        providers: [],
+        rwaBalance: null,
+        balances: [],
+        warnings: [],
+      };
+    } catch (e: any) {
+      return {
+        ok: false, provider, env: runtime.config.env, baseUrl,
+        enabledOps: [], depositsReady: false, payoutsReady: false,
+        depositProviders: [], payoutProviders: [], providers: [], rwaBalance: null, balances: [], warnings: [],
+        error: e?.message || `Could not reach ${providerLabel} (${baseUrl}).`,
+      };
+    }
+  }
+
+  // Default: PawaPay Merchant API v2
   const authOverride: FetchAuthOpts = {
     apiId: opts?.apiId,
     overrideToken,
     overrideEnv,
     allowPaused: true,
   };
-  const runtime = await resolveRuntime({
-    apiId: opts?.apiId,
-    overrideToken,
-    overrideEnv,
-  });
   try {
     const [caps, balances] = await Promise.all([
       fetchRwandaCapabilities(authOverride),
@@ -1303,6 +1837,7 @@ export async function testPawapayConnection(opts?: {
 
     return {
       ok: true,
+      provider,
       env: runtime.config.env,
       baseUrl: runtime.config.baseUrl,
       companyName: caps.companyName,
@@ -1320,6 +1855,7 @@ export async function testPawapayConnection(opts?: {
   } catch (e: any) {
     return {
       ok: false,
+      provider,
       env: runtime.config.env,
       baseUrl: runtime.config.baseUrl,
       enabledOps: [],

@@ -1027,10 +1027,18 @@ export function registerReferralRoutes(app: Express) {
         return;
       }
       const apiToken = typeof req.body?.api_token === "string" && req.body.api_token.trim() ? req.body.api_token : undefined;
+      const apiSecret = typeof req.body?.api_secret === "string" && req.body.api_secret.trim() ? req.body.api_secret : undefined;
+      const apiUser = typeof req.body?.api_user === "string" ? req.body.api_user : undefined;
+      const baseUrl = typeof req.body?.base_url === "string" ? req.body.base_url : undefined;
+      const provider = typeof req.body?.provider === "string" && req.body.provider.trim() ? req.body.provider : undefined;
       const apiId = typeof req.body?.api_id === "string" && req.body.api_id.trim() ? req.body.api_id.trim() : undefined;
       const result = await testPawapayConnection({
         apiId,
         apiToken,
+        apiSecret,
+        apiUser,
+        baseUrl,
+        provider,
         env: rawEnv ? normalizePawapayEnv(rawEnv) : undefined,
       });
       res.json(result);
@@ -1062,6 +1070,11 @@ export function registerReferralRoutes(app: Express) {
       const actor = staffActor(req);
       const { entry, config, tokenUpdated } = await savePaymentApiEntry({
         name: typeof req.body?.name === "string" ? req.body.name : "",
+        provider: typeof req.body?.provider === "string" ? req.body.provider : "pawapay",
+        providerLabel: typeof req.body?.provider_label === "string" ? req.body.provider_label : undefined,
+        baseUrl: typeof req.body?.base_url === "string" ? req.body.base_url : undefined,
+        apiUser: typeof req.body?.api_user === "string" ? req.body.api_user : undefined,
+        apiSecret: typeof req.body?.api_secret === "string" ? req.body.api_secret : undefined,
         env: normalizePawapayEnv(rawEnv),
         enabled: req.body?.enabled !== false,
         depositsEnabled:
@@ -1087,7 +1100,7 @@ export function registerReferralRoutes(app: Express) {
         "Payment API Added",
         "Admin",
         actor.email,
-        `Added Payment API "${entry.name}" (${entry.env}, fee=${entry.feePercent}%, active=${entry.isActive ? "yes" : "no"}) — by ${actor.label}.`,
+        `Added Payment API "${entry.name}" (${entry.providerLabel || entry.provider}, ${entry.env}, fee=${entry.feePercent}%, active=${entry.isActive ? "yes" : "no"}) — by ${actor.label}.`,
       );
       res.status(201).json({ ok: true, api: entry, tokenUpdated, settings: config });
     } catch (err: any) { pawapayFail(res, err); }
@@ -1110,6 +1123,11 @@ export function registerReferralRoutes(app: Express) {
       const { entry, config, tokenUpdated } = await savePaymentApiEntry({
         id: String(req.params.id || "").trim(),
         name: typeof req.body?.name === "string" ? req.body.name : undefined,
+        provider: typeof req.body?.provider === "string" ? req.body.provider : undefined,
+        providerLabel: typeof req.body?.provider_label === "string" ? req.body.provider_label : undefined,
+        baseUrl: typeof req.body?.base_url === "string" ? req.body.base_url : undefined,
+        apiUser: typeof req.body?.api_user === "string" ? req.body.api_user : undefined,
+        apiSecret: typeof req.body?.api_secret === "string" ? req.body.api_secret : undefined,
         env: normalizePawapayEnv(rawEnv),
         enabled: req.body?.enabled !== false,
         depositsEnabled:
@@ -1135,7 +1153,7 @@ export function registerReferralRoutes(app: Express) {
         "Payment API Updated",
         "Admin",
         actor.email,
-        `Updated Payment API "${entry.name}" (${entry.env}, fee=${entry.feePercent}%, cardFee=${entry.subscriptionFeeRwf} RWF, token=${tokenUpdated ? `updated (${entry.tokenHint})` : "unchanged"}, active=${entry.isActive ? "yes" : "no"}) — by ${actor.label}.`,
+        `Updated Payment API "${entry.name}" (${entry.providerLabel || entry.provider}, ${entry.env}, fee=${entry.feePercent}%, cardFee=${entry.subscriptionFeeRwf} RWF, token=${tokenUpdated ? `updated (${entry.tokenHint})` : "unchanged"}, active=${entry.isActive ? "yes" : "no"}) — by ${actor.label}.`,
       );
       res.json({ ok: true, api: entry, tokenUpdated, settings: config });
     } catch (err: any) { pawapayFail(res, err); }
@@ -1151,7 +1169,7 @@ export function registerReferralRoutes(app: Express) {
         "Payment API Activated",
         "Admin",
         actor.email,
-        `Switched active Payment API to "${api.name}" (${api.env}) — by ${actor.label}.`,
+        `Switched active Payment API to "${api.name}" (${api.providerLabel || api.provider}, ${api.env}) — by ${actor.label}.`,
       );
       res.json({ ok: true, api });
     } catch (err: any) { pawapayFail(res, err); }
@@ -1171,9 +1189,17 @@ export function registerReferralRoutes(app: Express) {
         return;
       }
       const apiToken = typeof req.body?.api_token === "string" && req.body.api_token.trim() ? req.body.api_token : undefined;
+      const apiSecret = typeof req.body?.api_secret === "string" && req.body.api_secret.trim() ? req.body.api_secret : undefined;
+      const apiUser = typeof req.body?.api_user === "string" ? req.body.api_user : undefined;
+      const baseUrl = typeof req.body?.base_url === "string" ? req.body.base_url : undefined;
+      const provider = typeof req.body?.provider === "string" && req.body.provider.trim() ? req.body.provider : undefined;
       const result = await testPawapayConnection({
         apiId: String(req.params.id || "").trim(),
         apiToken,
+        apiSecret,
+        apiUser,
+        baseUrl,
+        provider,
         env: rawEnv ? normalizePawapayEnv(rawEnv) : undefined,
       });
       res.json(result);
@@ -1323,7 +1349,7 @@ export function registerReferralRoutes(app: Express) {
     if (!requireStaff(req, res)) return;
     try {
       const cfg = await loadPawapayConfig();
-      if (!cfg.configured) {
+      if (!cfg.configured || (cfg.provider && cfg.provider !== "pawapay")) {
         res.json({
           configured: false,
           payoutsReady: false,

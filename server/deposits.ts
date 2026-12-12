@@ -651,7 +651,7 @@ export function registerDepositRoutes(app: Express) {
     if (!requireStaff(req, res)) return;
     try {
       const cfg = await loadPawapayConfig();
-      if (!cfg.depositsConfigured) {
+      if (!cfg.depositsConfigured || (cfg.provider && cfg.provider !== "pawapay")) {
         res.json({ enabled: false, env: cfg.env, amount_rwf: cfg.subscriptionFeeRwf, providers: [] });
         return;
       }

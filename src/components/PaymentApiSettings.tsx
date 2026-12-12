@@ -29,10 +29,123 @@ import { useLiveRefresh } from "../lib/useLiveRefresh";
 import LiveBadge from "./LiveBadge";
 import CircularLoader from "./CircularLoader";
 
+type PaymentProviderId =
+  | "pawapay"
+  | "mtn"
+  | "airtel"
+  | "stripe"
+  | "irembopay"
+  | "urubutopay"
+  | "custom";
+
+interface ProviderFieldConfig {
+  id: PaymentProviderId;
+  label: string;
+  sandboxUrl: string;
+  liveUrl: string;
+  tokenLabel: string;
+  tokenPlaceholder: string;
+  userLabel?: string;
+  userPlaceholder?: string;
+  secretLabel?: string;
+  secretPlaceholder?: string;
+}
+
+const PROVIDER_CATALOG: ProviderFieldConfig[] = [
+  {
+    id: "pawapay",
+    label: "PawaPay",
+    sandboxUrl: "https://api.sandbox.pawapay.io",
+    liveUrl: "https://api.pawapay.io",
+    tokenLabel: "API Token (Bearer JWT)",
+    tokenPlaceholder: "Paste PawaPay token…",
+  },
+  {
+    id: "mtn",
+    label: "MTN MoMo",
+    sandboxUrl: "https://sandbox.momodeveloper.mtn.com",
+    liveUrl: "https://momodeveloper.mtn.com",
+    tokenLabel: "Subscription Key (Ocp-Apim-Subscription-Key)",
+    tokenPlaceholder: "MTN Primary Subscription Key",
+    userLabel: "API User (UUID)",
+    userPlaceholder: "e.g. xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+    secretLabel: "API Key / Secret",
+    secretPlaceholder: "MTN API User Key / Secret",
+  },
+  {
+    id: "airtel",
+    label: "Airtel Money",
+    sandboxUrl: "https://openapiuat.airtel.africa",
+    liveUrl: "https://openapi.airtel.africa",
+    tokenLabel: "Bearer Token (optional)",
+    tokenPlaceholder: "Optional static token",
+    userLabel: "Client ID",
+    userPlaceholder: "Airtel Client ID",
+    secretLabel: "Client Secret",
+    secretPlaceholder: "Airtel Client Secret",
+  },
+  {
+    id: "stripe",
+    label: "Stripe",
+    sandboxUrl: "https://api.stripe.com",
+    liveUrl: "https://api.stripe.com",
+    tokenLabel: "Secret Key *",
+    tokenPlaceholder: "sk_test_... or sk_live_...",
+    userLabel: "Publishable Key",
+    userPlaceholder: "pk_test_... or pk_live_...",
+    secretLabel: "Webhook Secret",
+    secretPlaceholder: "whsec_...",
+  },
+  {
+    id: "irembopay",
+    label: "IremboPay",
+    sandboxUrl: "https://api.sandbox.irembopay.com",
+    liveUrl: "https://api.irembopay.com",
+    tokenLabel: "Secret Key *",
+    tokenPlaceholder: "IremboPay Secret Key",
+    userLabel: "Public Key / Payment Account ID",
+    userPlaceholder: "IremboPay Public Key or Account ID",
+  },
+  {
+    id: "urubutopay",
+    label: "UrubutoPay",
+    sandboxUrl: "https://sandbox.urubutopay.rw",
+    liveUrl: "https://urubutopay.rw",
+    tokenLabel: "API Key / Token *",
+    tokenPlaceholder: "UrubutoPay API Key",
+    userLabel: "Merchant Code",
+    userPlaceholder: "UrubutoPay Merchant Code",
+    secretLabel: "Secret Key",
+    secretPlaceholder: "UrubutoPay Secret Key",
+  },
+  {
+    id: "custom",
+    label: "Other / Custom",
+    sandboxUrl: "",
+    liveUrl: "",
+    tokenLabel: "API Key / Bearer Token",
+    tokenPlaceholder: "Paste provider API key or token…",
+    userLabel: "Client / Merchant ID",
+    userPlaceholder: "Optional Merchant or Client ID",
+    secretLabel: "API Secret",
+    secretPlaceholder: "Optional API Secret",
+  },
+];
+
+function getProviderMeta(id?: string): ProviderFieldConfig {
+  const norm = String(id || "pawapay").trim().toLowerCase() as PaymentProviderId;
+  return PROVIDER_CATALOG.find((p) => p.id === norm) || PROVIDER_CATALOG[0];
+}
+
 interface PaymentApiEntry {
   id: string;
   name: string;
-  provider: string;
+  provider: PaymentProviderId | string;
+  providerLabel?: string;
+  apiUser?: string;
+  hasSavedSecret?: boolean;
+  secretHint?: string;
+  customBaseUrl?: string;
   isActive: boolean;
   feePercent: number;
   configured: boolean;
@@ -225,6 +338,12 @@ export default function PaymentApiSettings() {
   // Add/Edit Modal state (forms are never exposed inline)
   const [apiModalOpen, setApiModalOpen] = useState(false);
   const [editingApi, setEditingApi] = useState<PaymentApiEntry | null>(null);
+  const [formProvider, setFormProvider] = useState<PaymentProviderId>("pawapay");
+  const [formProviderLabel, setFormProviderLabel] = useState("");
+  const [formBaseUrl, setFormBaseUrl] = useState("");
+  const [formApiUser, setFormApiUser] = useState("");
+  const [formApiSecret, setFormApiSecret] = useState("");
+  const [showSecret, setShowSecret] = useState(false);
   const [formName, setFormName] = useState("");
   const [formEnv, setFormEnv] = useState<"sandbox" | "live">("live");
   const [formEnabled, setFormEnabled] = useState(true);
@@ -301,7 +420,7 @@ export default function PaymentApiSettings() {
               rows
                 .map(
                   (r) =>
-                    `${r.id}:${r.name}:${r.env}:${r.isActive}:${r.feePercent}:${r.subscriptionFeeRwf}:${r.tokenHint}:${r.enabled}:${r.depositsEnabled}:${r.updatedAt}`,
+                    `${r.id}:${r.name}:${r.provider}:${r.providerLabel || ""}:${r.env}:${r.isActive}:${r.feePercent}:${r.subscriptionFeeRwf}:${r.tokenHint}:${r.secretHint || ""}:${r.enabled}:${r.depositsEnabled}:${r.updatedAt}`,
                 )
                 .join("|");
             return keyOf(prev) === keyOf(apisJson.apis) ? prev : apisJson.apis;
@@ -384,6 +503,12 @@ export default function PaymentApiSettings() {
 
   const openAddApiModal = () => {
     setEditingApi(null);
+    setFormProvider("pawapay");
+    setFormProviderLabel("");
+    setFormBaseUrl("");
+    setFormApiUser("");
+    setFormApiSecret("");
+    setShowSecret(false);
     setFormName("");
     setFormEnv("sandbox");
     setFormEnabled(true);
@@ -401,7 +526,14 @@ export default function PaymentApiSettings() {
   };
 
   const openEditApiModal = (api: PaymentApiEntry) => {
+    const prov = getProviderMeta(api.provider).id;
     setEditingApi(api);
+    setFormProvider(prov);
+    setFormProviderLabel(api.providerLabel || "");
+    setFormBaseUrl(api.customBaseUrl || "");
+    setFormApiUser(api.apiUser || "");
+    setFormApiSecret("");
+    setShowSecret(false);
     setFormName(api.name);
     setFormEnv(api.env === "live" ? "live" : "sandbox");
     setFormEnabled(Boolean(api.enabled));
@@ -422,8 +554,21 @@ export default function PaymentApiSettings() {
     setApiModalOpen(false);
     setEditingApi(null);
     setFormToken("");
+    setFormApiSecret("");
     setShowToken(false);
+    setShowSecret(false);
     setModalNotice(null);
+  };
+
+  const handleSelectProvider = (next: PaymentProviderId) => {
+    const prevMeta = getProviderMeta(formProvider);
+    const nextMeta = getProviderMeta(next);
+    setFormProvider(next);
+    setTestResult(null);
+    setModalNotice(null);
+    if (!editingApi && (!formName.trim() || formName.trim().startsWith(prevMeta.label))) {
+      setFormName(`${next === "custom" ? "Custom API" : nextMeta.label} ${formEnv === "live" ? "Live" : "Sandbox"}`);
+    }
   };
 
   const handleSaveApi = async (e: React.FormEvent) => {
@@ -434,6 +579,11 @@ export default function PaymentApiSettings() {
     const trimmedName = formName.trim();
     if (trimmedName.length < 2 || trimmedName.length > 120) {
       setModalNotice({ type: "err", text: "API Name must be 2–120 characters." });
+      return;
+    }
+
+    if (formProvider === "custom" && !formBaseUrl.trim()) {
+      setModalNotice({ type: "err", text: "Custom Provider requires an https:// Base URL." });
       return;
     }
 
@@ -474,10 +624,10 @@ export default function PaymentApiSettings() {
       formEnv === "live" &&
       (formEnabled || formDepositsEnabled) &&
       (!editingApi || editingApi.env !== "live") &&
-      (formToken.trim() || editingApi?.hasSavedToken || editingApi?.hasEnvToken)
+      (formToken.trim() || formApiSecret.trim() || editingApi?.hasSavedToken || editingApi?.hasSavedSecret || editingApi?.hasEnvToken)
     ) {
       const ok = confirm(
-        `Save "${trimmedName}" for LIVE mode?\n\nReal RWF mobile-money transactions will execute when active.`,
+        `Save "${trimmedName}" for LIVE mode?\n\nReal RWF transactions will use this configuration when active.`,
       );
       if (!ok) return;
     }
@@ -493,6 +643,11 @@ export default function PaymentApiSettings() {
         headers: authHeaders(),
         body: JSON.stringify({
           name: trimmedName,
+          provider: formProvider,
+          provider_label: formProvider === "custom" ? formProviderLabel.trim() : getProviderMeta(formProvider).label,
+          base_url: formBaseUrl.trim(),
+          api_user: formApiUser.trim(),
+          api_secret: formApiSecret.trim() || undefined,
           env: formEnv,
           enabled: formEnabled,
           deposits_enabled: formDepositsEnabled,
@@ -528,8 +683,8 @@ export default function PaymentApiSettings() {
   const handleTestModal = async () => {
     setModalNotice(null);
     setTestResult(null);
-    if (!formToken.trim() && !editingApi?.hasSavedToken && !editingApi?.hasEnvToken) {
-      setModalNotice({ type: "err", text: "Enter an API token first to test connection." });
+    if (!hasAnyModalToken) {
+      setModalNotice({ type: "err", text: "Enter provider credentials first to test connection." });
       return;
     }
     setTestingModal(true);
@@ -541,6 +696,10 @@ export default function PaymentApiSettings() {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({
+          provider: formProvider,
+          base_url: formBaseUrl.trim() || undefined,
+          api_user: formApiUser.trim() || undefined,
+          api_secret: formApiSecret.trim() || undefined,
           env: formEnv,
           api_token: formToken.trim() || undefined,
         }),
@@ -551,7 +710,7 @@ export default function PaymentApiSettings() {
         return;
       }
       setTestResult(out);
-      setRowTestTarget({ id: editingApi?.id || "draft", name: formName.trim() || "PawaPay" });
+      setRowTestTarget({ id: editingApi?.id || "draft", name: formName.trim() || getProviderMeta(formProvider).label });
     } catch (e: any) {
       setModalNotice({ type: "err", text: e?.message || "Network error testing API." });
     } finally {
@@ -877,7 +1036,15 @@ export default function PaymentApiSettings() {
   }
 
   const modalBusy = savingApi || testingModal || clearingToken;
-  const hasAnyModalToken = Boolean(formToken.trim() || editingApi?.hasSavedToken || editingApi?.hasEnvToken);
+  const activeProviderMeta = getProviderMeta(formProvider);
+  const hasAnyModalToken = Boolean(
+    formToken.trim() ||
+    formApiSecret.trim() ||
+    (formProvider !== "pawapay" && formApiUser.trim()) ||
+    editingApi?.hasSavedToken ||
+    editingApi?.hasSavedSecret ||
+    editingApi?.hasEnvToken,
+  );
   const testDepProviders = testResult?.depositProviders || [];
   const testPayProviders = testResult?.payoutProviders || testResult?.providers || [];
   const testWarnings = testResult?.warnings || [];
@@ -1116,7 +1283,7 @@ export default function PaymentApiSettings() {
                 </span>
                 <button
                   type="button"
-                  disabled={testingRowId === api.id || (!api.hasSavedToken && !api.hasEnvToken)}
+                  disabled={testingRowId === api.id || (!api.hasSavedToken && !api.hasSavedSecret && !api.hasEnvToken)}
                   onClick={() => void handleTestRow(api)}
                   className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 disabled:opacity-40 cursor-pointer"
                 >
@@ -1160,7 +1327,7 @@ export default function PaymentApiSettings() {
                 <th className="p-3">API Fee</th>
                 <th className="p-3">Card Fee</th>
                 <th className="p-3">Services</th>
-                <th className="p-3">Token</th>
+                <th className="p-3">Credentials</th>
                 <th className="p-3">Status</th>
                 <th className="p-3 text-right">Actions</th>
               </tr>
@@ -1171,7 +1338,7 @@ export default function PaymentApiSettings() {
                   <td className="p-3 font-bold text-slate-900 dark:text-white">
                     <div>{api.name}</div>
                     <div className="text-[10px] font-mono font-normal text-slate-400">
-                      {api.provider.toUpperCase()}
+                      {(api.providerLabel || getProviderMeta(api.provider).label).toUpperCase()}
                     </div>
                   </td>
                   <td className="p-3">
@@ -1216,8 +1383,8 @@ export default function PaymentApiSettings() {
                   <td className="p-3 font-mono text-[11px] text-slate-600 dark:text-slate-300">
                     {api.decryptError ? (
                       <span className="text-red-600 font-sans font-bold">Decrypt Error</span>
-                    ) : api.tokenHint ? (
-                      api.tokenHint
+                    ) : api.tokenHint || api.secretHint ? (
+                      <span>{api.tokenHint || api.secretHint}</span>
                     ) : (
                       <span className="text-slate-400 font-sans">Not set</span>
                     )}
@@ -1238,7 +1405,7 @@ export default function PaymentApiSettings() {
                     <div className="flex items-center justify-end gap-1.5">
                       <button
                         type="button"
-                        disabled={testingRowId === api.id || (!api.hasSavedToken && !api.hasEnvToken)}
+                        disabled={testingRowId === api.id || (!api.hasSavedToken && !api.hasSavedSecret && !api.hasEnvToken)}
                         onClick={() => void handleTestRow(api)}
                         title={`Test ${api.name}`}
                         aria-label={`Test ${api.name}`}
@@ -1753,6 +1920,69 @@ export default function PaymentApiSettings() {
             )}
 
             <form id="payment-api-modal-form" onSubmit={handleSaveApi} className="mt-5 space-y-5">
+              {/* Payment Provider Selector */}
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-2">
+                  Payment Provider *
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {PROVIDER_CATALOG.map((p) => (
+                    <button
+                      key={p.id}
+                      id={`api-provider-${p.id}`}
+                      type="button"
+                      onClick={() => handleSelectProvider(p.id)}
+                      className={`px-3 py-2 rounded-xl border text-xs font-bold text-left transition-all cursor-pointer ${
+                        formProvider === p.id
+                          ? "border-emerald-600 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 ring-2 ring-emerald-500/20"
+                          : "border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {formProvider === "custom" && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="api-form-provider-label"
+                      className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5"
+                    >
+                      Provider Name
+                    </label>
+                    <input
+                      id="api-form-provider-label"
+                      type="text"
+                      maxLength={120}
+                      value={formProviderLabel}
+                      onChange={(e) => setFormProviderLabel(e.target.value)}
+                      placeholder="e.g. Flutterwave, Paystack"
+                      className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="api-form-base-url"
+                      className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5"
+                    >
+                      API Base URL *
+                    </label>
+                    <input
+                      id="api-form-base-url"
+                      type="url"
+                      required
+                      value={formBaseUrl}
+                      onChange={(e) => setFormBaseUrl(e.target.value)}
+                      placeholder="https://api.provider.com"
+                      className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* Name + Active Switch */}
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-end">
                 <div className="sm:col-span-8">
@@ -1770,7 +2000,7 @@ export default function PaymentApiSettings() {
                     maxLength={120}
                     value={formName}
                     onChange={(e) => setFormName(e.target.value)}
-                    placeholder="e.g. PawaPay Live Main"
+                    placeholder={`e.g. ${activeProviderMeta.label} Live`}
                     className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
@@ -1821,7 +2051,9 @@ export default function PaymentApiSettings() {
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-600 text-white">Selected</span>
                       )}
                     </div>
-                    <div className="font-mono text-[10px] text-slate-500 mt-1 truncate">{SANDBOX_URL}</div>
+                    <div className="font-mono text-[10px] text-slate-500 mt-1 truncate">
+                      {formBaseUrl.trim() || activeProviderMeta.sandboxUrl || "Custom endpoint"}
+                    </div>
                   </button>
                   <button
                     type="button"
@@ -1841,7 +2073,9 @@ export default function PaymentApiSettings() {
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white">Selected</span>
                       )}
                     </div>
-                    <div className="font-mono text-[10px] text-slate-500 mt-1 truncate">{LIVE_URL}</div>
+                    <div className="font-mono text-[10px] text-slate-500 mt-1 truncate">
+                      {formBaseUrl.trim() || activeProviderMeta.liveUrl || "Custom endpoint"}
+                    </div>
                   </button>
                 </div>
               </div>
@@ -1893,41 +2127,103 @@ export default function PaymentApiSettings() {
                 </div>
               </div>
 
-              {/* Token */}
-              <div>
-                <label
-                  htmlFor="api-form-token"
-                  className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5"
-                >
-                  API Token (Bearer JWT)
-                </label>
-                <div className="relative">
-                  <input
-                    id="api-form-token"
-                    type={showToken ? "text" : "password"}
-                    value={formToken}
-                    onChange={(e) => {
-                      setFormToken(e.target.value);
-                      setTestResult(null);
-                    }}
-                    autoComplete="new-password"
-                    spellCheck={false}
-                    placeholder={
-                      editingApi?.hasSavedToken
-                        ? `Saved (${editingApi.tokenHint}) — leave blank to keep`
-                        : `Paste PawaPay ${formEnv} token…`
-                    }
-                    className="w-full pl-3.5 pr-11 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowToken((v) => !v)}
-                    aria-label={showToken ? "Hide API token" : "Show API token"}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+              {/* Provider Credentials */}
+              <div className="space-y-3">
+                {activeProviderMeta.userLabel && (
+                  <div>
+                    <label
+                      htmlFor="api-form-user"
+                      className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5"
+                    >
+                      {activeProviderMeta.userLabel}
+                    </label>
+                    <input
+                      id="api-form-user"
+                      type="text"
+                      value={formApiUser}
+                      onChange={(e) => {
+                        setFormApiUser(e.target.value);
+                        setTestResult(null);
+                      }}
+                      placeholder={activeProviderMeta.userPlaceholder}
+                      className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="api-form-token"
+                    className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5"
                   >
-                    {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
+                    {activeProviderMeta.tokenLabel}
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="api-form-token"
+                      type={showToken ? "text" : "password"}
+                      value={formToken}
+                      onChange={(e) => {
+                        setFormToken(e.target.value);
+                        setTestResult(null);
+                      }}
+                      autoComplete="new-password"
+                      spellCheck={false}
+                      placeholder={
+                        editingApi?.hasSavedToken
+                          ? `Saved (${editingApi.tokenHint}) — leave blank to keep`
+                          : activeProviderMeta.tokenPlaceholder
+                      }
+                      className="w-full pl-3.5 pr-11 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowToken((v) => !v)}
+                      aria-label={showToken ? "Hide API key" : "Show API key"}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
+
+                {activeProviderMeta.secretLabel && (
+                  <div>
+                    <label
+                      htmlFor="api-form-secret"
+                      className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5"
+                    >
+                      {activeProviderMeta.secretLabel}
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="api-form-secret"
+                        type={showSecret ? "text" : "password"}
+                        value={formApiSecret}
+                        onChange={(e) => {
+                          setFormApiSecret(e.target.value);
+                          setTestResult(null);
+                        }}
+                        autoComplete="new-password"
+                        spellCheck={false}
+                        placeholder={
+                          editingApi?.hasSavedSecret
+                            ? `Saved (${editingApi.secretHint}) — leave blank to keep`
+                            : activeProviderMeta.secretPlaceholder
+                        }
+                        className="w-full pl-3.5 pr-11 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSecret((v) => !v)}
+                        aria-label={showSecret ? "Hide API secret" : "Show API secret"}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Card Fee + API Fee % + SMS Messages */}
