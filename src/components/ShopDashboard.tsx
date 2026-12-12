@@ -12,7 +12,7 @@ import {
   User, Users, DollarSign, Tag, TrendingUp, History, Upload, UserCheck,
   Search, Filter, ArrowUpDown, FileText, Printer, LayoutDashboard, Settings, BarChart3,
   Mail, Lock, Eye, EyeOff, ImageIcon, XCircle, Menu, QrCode,
-  Edit, LogOut, X, ChevronRight,
+  Edit, LogOut, X, ChevronRight, Plus,
 } from './AdminIcons';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
 import ThemeToggle from './ThemeToggle';
@@ -123,6 +123,7 @@ export default function ShopDashboard({
   // Products / menu catalog state (full CRUD for this shop only)
   const [products, setProducts] = useState<Product[]>([]);
   const [productSearch, setProductSearch] = useState('');
+  const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [productName, setProductName] = useState('');
   const [productPrice, setProductPrice] = useState<number | ''>('');
@@ -826,6 +827,7 @@ export default function ShopDashboard({
 
   // ---- Products / menu CRUD (scoped to this shop by server + client) ----
   const resetProductForm = () => {
+    setProductModalOpen(false);
     setEditingProductId(null);
     setProductName('');
     setProductPrice('');
@@ -833,6 +835,11 @@ export default function ShopDashboard({
     setProductDescription('');
     setProductStatus('active');
     setProductMsg('');
+  };
+
+  const openAddProductModal = () => {
+    resetProductForm();
+    setProductModalOpen(true);
   };
 
   const handleSaveProduct = async (e: React.FormEvent) => {
@@ -852,12 +859,13 @@ export default function ShopDashboard({
           setProductMsg(error);
           setProductMsgType('error');
         } else {
+          resetProductForm();
           setProductMsg('Product updated successfully.');
           setProductMsgType('success');
-          resetProductForm();
           setProducts(await db.getProducts(shopUser.id));
         }
       } else {
+        const savedName = productName.trim();
         const { error } = await db.createProduct(shopUser.id, {
           name: productName,
           price: productPrice,
@@ -869,9 +877,9 @@ export default function ShopDashboard({
           setProductMsg(error);
           setProductMsgType('error');
         } else {
-          setProductMsg(`Product "${productName.trim()}" added to your menu.`);
-          setProductMsgType('success');
           resetProductForm();
+          setProductMsg(`Product "${savedName}" added to your menu.`);
+          setProductMsgType('success');
           setProducts(await db.getProducts(shopUser.id));
         }
       }
@@ -892,7 +900,7 @@ export default function ShopDashboard({
     setProductDescription(p.description || '');
     setProductStatus(p.status === 'hidden' ? 'hidden' : 'active');
     setProductMsg('');
-    document.getElementById('shop-product-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setProductModalOpen(true);
   };
 
   const handleDeleteProductClick = async (p: Product) => {
@@ -1511,120 +1519,162 @@ export default function ShopDashboard({
                     <p className="text-xs text-slate-500 dark:text-slate-400">{products.length} item{products.length === 1 ? '' : 's'} in your catalog</p>
                   </div>
                 </div>
-                <div className="relative w-full sm:w-64">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                  <input
-                    type="text"
-                    placeholder="Search products..."
-                    value={productSearch}
-                    onChange={(e) => setProductSearch(e.target.value)}
-                    className="w-full pl-9 pr-4 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold rounded-xl text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                  />
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto">
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                    <input
+                      type="text"
+                      placeholder="Search products..."
+                      value={productSearch}
+                      onChange={(e) => setProductSearch(e.target.value)}
+                      className="w-full pl-9 pr-4 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold rounded-xl text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <button
+                    id="shop-add-product-btn"
+                    type="button"
+                    onClick={openAddProductModal}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-all whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add Product</span>
+                  </button>
                 </div>
               </div>
 
-              {/* Create / Edit form */}
-              <form onSubmit={handleSaveProduct} id="shop-product-form" className="bg-slate-50 dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800 rounded-2xl p-4 sm:p-5 mt-4 space-y-4 scroll-mt-6">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                    {editingProductId ? 'Edit Product' : 'Add New Product'}
-                  </span>
-                  {editingProductId && (
-                    <button
-                      type="button"
-                      onClick={resetProductForm}
-                      className="text-[11px] font-bold text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 uppercase tracking-wider cursor-pointer"
-                    >
-                      Cancel edit
-                    </button>
-                  )}
+              {!productModalOpen && productMsg && (
+                <div className={`mt-4 rounded-xl p-3 text-xs font-semibold ${productMsgType === 'success' ? 'bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200' : 'bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'}`}>
+                  {productMsg}
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Product name *</label>
-                    <input
-                      type="text"
-                      required
-                      value={productName}
-                      onChange={(e) => setProductName(e.target.value)}
-                      placeholder="e.g. Milk 1L"
-                      className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Price (RWF) *</label>
-                    <input
-                      type="number"
-                      required
-                      min="0"
-                      value={productPrice}
-                      onChange={(e) => setProductPrice(e.target.value === '' ? '' : Number(e.target.value))}
-                      placeholder="e.g. 2000"
-                      className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Stock *</label>
-                    <input
-                      type="number"
-                      required
-                      min="0"
-                      step="1"
-                      value={productStock}
-                      onChange={(e) => setProductStock(e.target.value === '' ? '' : Number(e.target.value))}
-                      placeholder="e.g. 50"
-                      className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Description</label>
-                    <textarea
-                      rows={2}
-                      value={productDescription}
-                      onChange={(e) => setProductDescription(e.target.value)}
-                      placeholder="Short description shown to shoppers..."
-                      className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500 resize-y"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Visibility</label>
-                    <div className="grid grid-cols-2 gap-2">
-                      {(['active', 'hidden'] as const).map((st) => (
-                        <button
-                          key={st}
-                          type="button"
-                          onClick={() => setProductStatus(st)}
-                          className={`py-2 rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer border transition-all ${
-                            productStatus === st
-                              ? 'bg-emerald-600 text-white border-emerald-600'
-                              : 'bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700'
-                          }`}
-                        >
-                          {st === 'active' ? 'Visible' : 'Hidden'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-                {productMsg && (
-                  <div className={`rounded-xl p-3 text-xs font-semibold ${productMsgType === 'success' ? 'bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200' : 'bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'}`}>
-                    {productMsg}
-                  </div>
-                )}
-                <button
-                  type="submit"
-                  disabled={savingProduct}
-                  className="w-full sm:w-auto px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer"
+              )}
+
+              {/* Protected Create / Edit Product modal (hidden until Add Product or Edit clicked) */}
+              {productModalOpen && (
+                <div
+                  id="shop-product-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={editingProductId ? 'Edit Product' : 'Add New Product'}
+                  className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4"
+                  onClick={resetProductForm}
                 >
-                  {savingProduct ? 'Saving...' : editingProductId ? 'Save Changes' : 'Add Product'}
-                </button>
-              </form>
+                  <form
+                    onSubmit={handleSaveProduct}
+                    id="shop-product-form"
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4 mi-sheet-up"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-sm font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider flex items-center gap-2">
+                        <ShoppingBag className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                        <span>{editingProductId ? 'Edit Product' : 'Add New Product'}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={resetProductForm}
+                        aria-label="Close product form"
+                        className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Product name *</label>
+                        <input
+                          type="text"
+                          required
+                          value={productName}
+                          onChange={(e) => setProductName(e.target.value)}
+                          placeholder="Product name"
+                          className="w-full px-4 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Price (RWF) *</label>
+                        <input
+                          type="number"
+                          required
+                          min="0"
+                          value={productPrice}
+                          onChange={(e) => setProductPrice(e.target.value === '' ? '' : Number(e.target.value))}
+                          placeholder="Price"
+                          className="w-full px-4 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Stock *</label>
+                        <input
+                          type="number"
+                          required
+                          min="0"
+                          step="1"
+                          value={productStock}
+                          onChange={(e) => setProductStock(e.target.value === '' ? '' : Number(e.target.value))}
+                          placeholder="Stock"
+                          className="w-full px-4 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Description</label>
+                        <textarea
+                          rows={2}
+                          value={productDescription}
+                          onChange={(e) => setProductDescription(e.target.value)}
+                          placeholder="Product description"
+                          className="w-full px-4 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500 resize-y"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Visibility</label>
+                        <div className="grid grid-cols-2 gap-2">
+                          {(['active', 'hidden'] as const).map((st) => (
+                            <button
+                              key={st}
+                              type="button"
+                              onClick={() => setProductStatus(st)}
+                              className={`py-2 rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer border transition-all ${
+                                productStatus === st
+                                  ? 'bg-emerald-600 text-white border-emerald-600'
+                                  : 'bg-white dark:bg-slate-950 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700'
+                              }`}
+                            >
+                              {st === 'active' ? 'Visible' : 'Hidden'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                    {productMsg && (
+                      <div className={`rounded-xl p-3 text-xs font-semibold ${productMsgType === 'success' ? 'bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200' : 'bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'}`}>
+                        {productMsg}
+                      </div>
+                    )}
+                    <div className="flex items-center justify-end gap-2.5 pt-2">
+                      <button
+                        type="button"
+                        onClick={resetProductForm}
+                        className="px-4 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingProduct}
+                        className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer"
+                      >
+                        {savingProduct ? 'Saving...' : editingProductId ? 'Save Changes' : 'Add Product'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
 
               {/* Product list */}
               <div className="mt-5">
                 {filteredProducts.length === 0 ? (
                   <div className="py-12 text-center text-slate-400 text-xs uppercase tracking-wider font-semibold bg-slate-50 dark:bg-slate-900 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl">
-                    {products.length === 0 ? 'No products yet — add your first item above.' : 'No products match your search.'}
+                    {products.length === 0 ? 'No products yet — click Add Product to create your first item.' : 'No products match your search.'}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
