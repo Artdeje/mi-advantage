@@ -887,7 +887,11 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
         {/* Top nav */}
         <div className="flex items-center justify-between gap-3">
           <a href="/" className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors">
-            <BrandMonogram brand={cardBrand} className="w-8 h-8 rounded-lg text-xs" />
+            {customization?.logo_url ? (
+              <img src={customization.logo_url} alt="Company Logo" className="h-8 w-auto max-w-[120px] rounded-lg object-contain shrink-0" />
+            ) : (
+              <BrandMonogram brand={cardBrand} className="w-8 h-8 rounded-lg text-xs shrink-0" />
+            )}
             <span>Home</span>
           </a>
           <div className="flex items-center gap-2">

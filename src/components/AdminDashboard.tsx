@@ -2392,10 +2392,18 @@ export default function AdminDashboard({
       <aside className={`hidden lg:flex lg:sticky lg:top-0 lg:h-screen lg:shrink-0 bg-white dark:bg-slate-900 lg:border-r border-slate-200 dark:border-slate-800 shadow-sm flex-col transition-all duration-300 ${sidebarCollapsed ? "lg:w-20" : "lg:w-64"}`}>
         {/* LOGO & TITLE + COLLAPSE BUTTON */}
         <div className={`flex items-center gap-3 p-4 border-b border-slate-100 dark:border-slate-800 ${sidebarCollapsed ? "flex-col" : ""}`}>
-          {customization?.logo_url && !sidebarCollapsed ? (
-            <img src={customization.logo_url} alt="Company Logo" className="h-10 w-auto object-contain" />
+          {customization?.logo_url ? (
+            <img
+              src={customization.logo_url}
+              alt="Company Logo"
+              className={
+                sidebarCollapsed
+                  ? "h-10 w-10 rounded-xl object-contain shrink-0"
+                  : "h-10 w-auto max-w-[140px] object-contain shrink-0"
+              }
+            />
           ) : (
-            <BrandMonogram brand={cardBrand} className="w-10 h-10 rounded-xl text-sm" />
+            <BrandMonogram brand={cardBrand} className="w-10 h-10 rounded-xl text-sm shrink-0" />
           )}
           {!sidebarCollapsed && (
             <div className="flex-1 min-w-0">
@@ -3980,10 +3988,10 @@ export default function AdminDashboard({
         {/* --- TAB: LEDGERS, FILTERS & PDF EXPORTS --- */}
         {activeTab === "reports" && (
           <div
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-6"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-4 sm:p-6 flex flex-col max-h-[calc(100dvh-8.5rem)] lg:h-[calc(100dvh-3rem)] lg:min-h-[480px]"
             id="admin-reports-panel"
           >
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-4 sm:mb-6 shrink-0">
               <div>
                 <h3 className="text-lg font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">
                   Compliance sales Ledger
@@ -3993,7 +4001,7 @@ export default function AdminDashboard({
               {/* PDF EXPORT TRIGGER */}
               <button
                 onClick={handleExportPDF}
-                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white uppercase tracking-wider text-xs font-bold rounded-xl flex items-center gap-2 transition-all cursor-pointer"
+                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white uppercase tracking-wider text-xs font-bold rounded-xl flex items-center gap-2 transition-all cursor-pointer shrink-0"
               >
                 <Download className="w-4 h-4" />
                 <span>Download Report Ledger (PDF)</span>
@@ -4001,7 +4009,7 @@ export default function AdminDashboard({
             </div>
 
             {/* TABULAR FILTERING SUITE */}
-            <div className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-2xl mb-6 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs font-semibold">
+            <div className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-2xl mb-4 sm:mb-6 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs font-semibold shrink-0">
               {/* Shop Filter */}
               <div>
                 <label className="block text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
@@ -4115,7 +4123,7 @@ export default function AdminDashboard({
             </div>
 
             {/* LEDGER MOBILE CARDS */}
-            <div className="md:hidden space-y-3">
+            <div className="md:hidden flex-1 min-h-0 overflow-y-auto space-y-3 pr-1">
               {filteredSalesData.length === 0 ? (
                 <div className="p-8 text-center text-xs text-slate-400 font-semibold rounded-xl border border-slate-200 dark:border-slate-800">
                   No sales records found matching the active sorting / filters.
@@ -4175,9 +4183,9 @@ export default function AdminDashboard({
             </div>
 
             {/* LEDGER DATA TABLE (DESKTOP) */}
-            <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+            <div className="hidden md:block flex-1 min-h-0 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
               <table className="w-full text-left text-xs border-collapse">
-                <thead>
+                <thead className="sticky top-0 z-10">
                   <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 uppercase tracking-wider text-[10px]">
                     <th className="p-3.5">Date</th>
                     <th className="p-3.5">Customer Name</th>
@@ -4318,7 +4326,7 @@ export default function AdminDashboard({
                         <label htmlFor="admin-logo-upload" className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-bold cursor-pointer inline-block">Upload Logo</label>
                       </>
                     ) : (
-                      <p className="text-xs text-slate-400">Super Admin can change logo</p>
+                      <span className="text-xs font-semibold text-slate-400">Super Admin only</span>
                     )}
                   </div>
                 </div>
@@ -4350,7 +4358,7 @@ export default function AdminDashboard({
                         />
                       </>
                     ) : (
-                      <p className="text-xs text-slate-400">Super Admin can change favicon</p>
+                      <span className="text-xs font-semibold text-slate-400">Super Admin only</span>
                     )}
                   </div>
                 </div>
@@ -4404,9 +4412,6 @@ export default function AdminDashboard({
                           maxLength={4}
                           className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
-                        <p className="text-[10px] text-slate-400 mt-1">
-                          Short prefix printed on the card. Leave empty to derive it from the platform title.
-                        </p>
                       </div>
                       <div>
                         <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Card Wordmark</label>
@@ -4417,7 +4422,6 @@ export default function AdminDashboard({
                           placeholder="Wordmark"
                           className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
-                        <p className="text-[10px] text-slate-400 mt-1">Top-left wordmark on the card front.</p>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
@@ -4429,7 +4433,6 @@ export default function AdminDashboard({
                             placeholder="Headline prefix"
                             className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                           />
-                          <p className="text-[10px] text-slate-400 mt-1">Printed before the monogram.</p>
                         </div>
                         <div>
                           <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Headline Title</label>
@@ -4440,7 +4443,6 @@ export default function AdminDashboard({
                             placeholder="Card subtitle"
                             className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                           />
-                          <p className="text-[10px] text-slate-400 mt-1">Second headline line and the gold caption.</p>
                         </div>
                       </div>
                       <div>
@@ -4484,9 +4486,6 @@ export default function AdminDashboard({
                               placeholder="…or paste image URL"
                               className="mt-2 w-full px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
                             />
-                            <p className="text-[10px] text-slate-400 mt-1">
-                              Printed on the card front. Leave empty to use the gold monogram.
-                            </p>
                           </div>
                         </div>
                       </div>
@@ -4524,7 +4523,6 @@ export default function AdminDashboard({
                           placeholder="Scan the QR code to check where the card can be used"
                           className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
-                        <p className="text-[10px] text-slate-400 mt-1">Shown under the back headline. Press Enter for a new line.</p>
                       </div>
                       <div>
                         <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Expiry Label</label>
@@ -4535,16 +4533,15 @@ export default function AdminDashboard({
                           placeholder="EXPIRES"
                           className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
-                        <p className="text-[10px] text-slate-400 mt-1">Small label above the expiry date.</p>
                       </div>
                     </div>
                   )}
                 </div>
 
                 <div className="min-w-0">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-2">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-2">
                     Live preview · {cardEditFace === "front" ? "Front" : "Back"}
-                  </p>
+                  </div>
                   <div className="rounded-xl overflow-hidden">
                     <MemberCard
                       customer={customers[0] || CARD_PREVIEW_CUSTOMER}
@@ -4563,9 +4560,6 @@ export default function AdminDashboard({
                       }}
                     />
                   </div>
-                  <p className="text-[10px] text-slate-400 mt-2">
-                    Changes appear here as you type. Save asks for confirmation first.
-                  </p>
                 </div>
               </div>
             </BrandingSection>
@@ -4645,10 +4639,6 @@ export default function AdminDashboard({
                   />
                 </div>
               </div>
-              <p className="text-[10px] text-slate-400 mt-2">
-                Choose &quot;Default card artwork&quot; for the built-in card-themed design, or
-                point &quot;Custom image&quot; at your own photo.
-              </p>
             </BrandingSection>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-4">

@@ -1177,6 +1177,13 @@ export default function ShopDashboard({
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 justify-center flex-wrap">
+            {customization?.logo_url && (
+              <img
+                src={customization.logo_url}
+                alt="Platform Logo"
+                className="h-7 w-auto object-contain rounded-md shrink-0"
+              />
+            )}
             <LiveBadge live={shopLive} />
             <ThemeToggle />
           </div>
@@ -1213,57 +1220,55 @@ export default function ShopDashboard({
             })}
           </div>
         </div>
-
-        {/* FINANCIAL SUMMARY HIGHLIGHT CARDS - Compact 2x2 on mobile, 4-col on desktop */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 mt-5 sm:mt-6 pt-5 sm:pt-6 border-t border-slate-100 dark:border-slate-800" id="shop-stats-grids">
-          
-          <div className="mi-touch-card bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3.5 min-w-0">
-            <div className="w-9 h-9 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
-              <DollarSign className="w-4 h-4 sm:w-5 sm:h-5" />
-            </div>
-            <div className="min-w-0">
-              <span className="text-[10px] sm:text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block leading-tight break-words">Net Earnings</span>
-              <span className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100 block truncate mt-0.5">{totalEarnings.toLocaleString()} RWF</span>
-            </div>
-          </div>
-
-          <div className="mi-touch-card bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3.5 min-w-0">
-            <div className="w-9 h-9 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
-              <Tag className="w-4 h-4 sm:w-5 sm:h-5" />
-            </div>
-            <div className="min-w-0">
-              <span className="text-[10px] sm:text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block leading-tight break-words">Discounts Saved</span>
-              <span className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100 block truncate mt-0.5">{totalDiscountsGiven.toLocaleString()} RWF</span>
-            </div>
-          </div>
-
-          <div className="mi-touch-card bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3.5 min-w-0">
-            <div className="w-9 h-9 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
-              <ShoppingBag className="w-4 h-4 sm:w-5 sm:h-5" />
-            </div>
-            <div className="min-w-0">
-              <span className="text-[10px] sm:text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block leading-tight break-words">Gross Sales Value</span>
-              <span className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100 block truncate mt-0.5">{totalAmountBefore.toLocaleString()} RWF</span>
-            </div>
-          </div>
-
-          <div className="mi-touch-card bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800 p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3.5 min-w-0">
-            <div className="w-9 h-9 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
-              <History className="w-4 h-4 sm:w-5 sm:h-5" />
-            </div>
-            <div className="min-w-0">
-              <span className="text-[10px] sm:text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block leading-tight break-words">Transactions</span>
-              <span className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100 block truncate mt-0.5">{totalSalesCount} Scans</span>
-            </div>
-          </div>
-
-        </div>
       </div>
 
       {/* TAB BODY */}
       <div className="space-y-6">
         {activeTab === 'dashboard' && (
           <div className="space-y-6" id="shop-dashboard-tab">
+            {/* FINANCIAL SUMMARY HIGHLIGHT CARDS - Dashboard analytics only */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4" id="shop-stats-grids">
+              <div className="mi-touch-card bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3.5 min-w-0">
+                <div className="w-9 h-9 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
+                  <DollarSign className="w-4 h-4 sm:w-5 sm:h-5" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] sm:text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block leading-tight break-words">Net Earnings</span>
+                  <span className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100 block truncate mt-0.5">{totalEarnings.toLocaleString()} RWF</span>
+                </div>
+              </div>
+
+              <div className="mi-touch-card bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3.5 min-w-0">
+                <div className="w-9 h-9 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
+                  <Tag className="w-4 h-4 sm:w-5 sm:h-5" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] sm:text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block leading-tight break-words">Discounts Saved</span>
+                  <span className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100 block truncate mt-0.5">{totalDiscountsGiven.toLocaleString()} RWF</span>
+                </div>
+              </div>
+
+              <div className="mi-touch-card bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3.5 min-w-0">
+                <div className="w-9 h-9 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
+                  <ShoppingBag className="w-4 h-4 sm:w-5 sm:h-5" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] sm:text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block leading-tight break-words">Gross Sales Value</span>
+                  <span className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100 block truncate mt-0.5">{totalAmountBefore.toLocaleString()} RWF</span>
+                </div>
+              </div>
+
+              <div className="mi-touch-card bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3.5 min-w-0">
+                <div className="w-9 h-9 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center bg-emerald-50 dark:bg-emerald-950/50 rounded-xl text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 shadow-sm">
+                  <History className="w-4 h-4 sm:w-5 sm:h-5" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] sm:text-xs uppercase tracking-wider font-semibold text-slate-500 dark:text-slate-400 block leading-tight break-words">Transactions</span>
+                  <span className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100 block truncate mt-0.5">{totalSalesCount} Scans</span>
+                </div>
+              </div>
+            </div>
+
             {/* DASHBOARD CHARTS: top customers + sales trend */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-6 text-slate-800 dark:text-slate-100">
@@ -1681,11 +1686,14 @@ export default function ShopDashboard({
               </div>
             </div>
 
-            <div className="lg:col-span-6 space-y-6">
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-6 text-slate-800 dark:text-slate-100">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
+            <div className="lg:col-span-6">
+              <div
+                id="shop-audit-reports-center"
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-5 sm:p-6 text-slate-800 dark:text-slate-100 flex flex-col max-h-[70dvh] lg:h-[calc(100dvh-18.5rem)] lg:min-h-[360px]"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4 shrink-0">
                   <div>
-                    <h3 className="text-base font-extrabold text-slate-800 dark:text-slate-100 tracking-tight uppercase">Audit & Reports Center</h3>
+                    <h3 className="text-base font-extrabold text-slate-800 dark:text-slate-100 tracking-tight uppercase">Audit &amp; Reports Center</h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400 font-semibold">Analyze, filter, sort, and print certified sales reports.</p>
                   </div>
                   <button
@@ -1698,7 +1706,7 @@ export default function ShopDashboard({
                   </button>
                 </div>
 
-                <div className="space-y-3 mb-4 bg-slate-50 dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200/60 dark:border-slate-800">
+                <div className="space-y-3 mb-4 bg-slate-50 dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200/60 dark:border-slate-800 shrink-0">
                   <div className="relative">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                     <input
@@ -1739,12 +1747,12 @@ export default function ShopDashboard({
                   </div>
                 </div>
 
-                <div className="flex justify-between items-center text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-3 px-1">
+                <div className="flex justify-between items-center text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-3 px-1 shrink-0">
                   <span>Filtered Matches</span>
                   <span className="text-emerald-600 dark:text-emerald-400">{getFilteredAndSortedSales().length} of {sales.length} Sales</span>
                 </div>
 
-                <div className="space-y-3 max-h-[400px] overflow-y-auto pr-1 scrollbar-thin" id="shop-compact-transactions">
+                <div className="flex-1 min-h-0 space-y-3 overflow-y-auto pr-1 scrollbar-thin" id="shop-compact-transactions">
                   {getFilteredAndSortedSales().length === 0 ? (
                     <div className="py-12 text-center text-slate-400 text-xs uppercase tracking-wider font-semibold bg-slate-50 dark:bg-slate-900 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl">
                       No matching transactions.
