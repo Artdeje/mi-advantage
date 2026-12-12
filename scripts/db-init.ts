@@ -48,6 +48,7 @@ async function main() {
       ["subscription_deposits", "cash_reference", "VARCHAR(120) NOT NULL DEFAULT ''"],
       ["subscription_deposits", "initiated_by", "VARCHAR(255) NOT NULL DEFAULT ''"],
       ["subscription_deposits", "pending_card_json", "TEXT NULL"],
+      ["verification_codes", "payload_json", "MEDIUMTEXT NULL"],
     ];
     for (const [table, col, def] of addColumns) {
       const [r]: any = await conn.query(

@@ -192,8 +192,18 @@ class ApiClient {
       20000,
     );
     const body = await res.json().catch(() => ({}));
-    if (!res.ok) return { ok: false, error: body.error || "Could not resend verification code" };
-    return { ok: true, error: null as string | null };
+    if (!res.ok) {
+      return {
+        ok: false,
+        emailSent: false,
+        error: body.error || "Could not resend verification code",
+      };
+    }
+    return {
+      ok: true,
+      emailSent: Boolean(body.emailSent),
+      error: null as string | null,
+    };
   }
 
   // --- Authenticated password change (admin/manager or shop) ---

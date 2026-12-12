@@ -141,11 +141,11 @@ export default function LoginPage({ onLoginSuccess }: { onLoginSuccess: (role: "
     setOtpError(null);
     setOtpSuccess(null);
     try {
-      const sent = await db.sendVerificationCode(emailInput.toLowerCase().trim(), otpUserType || "admin", "signup");
-      if (sent) {
+      const res = await db.sendVerificationCodeDetailed(emailInput.toLowerCase().trim(), otpUserType || "admin", "signup");
+      if (res.ok && res.emailSent) {
         setOtpSuccess("A new verification code has been sent to your email.");
       } else {
-        setOtpError("Failed to send verification code. Try again later.");
+        setOtpError(res.error || "Failed to send verification code. Try again later.");
       }
     } catch {
       setOtpError("Failed to send verification code.");

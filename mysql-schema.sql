@@ -163,8 +163,24 @@ CREATE TABLE IF NOT EXISTS verification_codes (
     user_type VARCHAR(20) NOT NULL DEFAULT 'shop',
     expires_at DATETIME(3) NOT NULL,
     used BOOLEAN NOT NULL DEFAULT false,
+    payload_json MEDIUMTEXT NULL,
     created_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
     INDEX idx_verification_codes_email (email)
+) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+-- Server-only SMTP credentials for OTP signup and notifications (never exposed via generic CRUD).
+CREATE TABLE IF NOT EXISTS email_settings (
+    id VARCHAR(50) PRIMARY KEY,
+    host VARCHAR(255) NOT NULL DEFAULT 'smtp.gmail.com',
+    port INT NOT NULL DEFAULT 587,
+    username VARCHAR(255) NOT NULL DEFAULT '',
+    password_enc TEXT NULL,
+    pass_hint VARCHAR(32) NOT NULL DEFAULT '',
+    from_email VARCHAR(255) NOT NULL DEFAULT '',
+    from_name VARCHAR(120) NOT NULL DEFAULT 'Mi Advantage',
+    enabled TINYINT(1) NOT NULL DEFAULT 1,
+    updated_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 -- Referral credits: ledger of earned credits (1 per referred member, only after

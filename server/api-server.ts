@@ -1,7 +1,6 @@
 import "dotenv/config";
 import express from "express";
 import crypto from "crypto";
-import nodemailer from "nodemailer";
 import path from "path";
 import fs from "fs";
 import zlib from "zlib";
@@ -18,6 +17,17 @@ import {
 } from "./db";
 import { registerReferralRoutes, safeSettle, assertRefereeChangeAllowed } from "./referrals";
 import { registerDepositRoutes } from "./deposits";
+import {
+  clearSavedSmtpPassword,
+  ensureEmailSchema,
+  isSmtpConfigured,
+  loadSmtpConfig,
+  saveSmtpSettings,
+  sendSmtpMailBestEffort,
+  sendSmtpMailStrict,
+  SmtpDeliveryError,
+  verifySmtpConnection,
+} from "./smtp";
 import {
   clientIpOf,
   createLockoutTracker,
@@ -317,6 +327,96 @@ registerReferralRoutes(app);
 registerDepositRoutes(app);
 
 // ==========================================
+// SUPER-ADMIN SMTP / EMAIL SETTINGS
+// ==========================================
+
+function requireSuperAdminOnly(req: express.Request, res: express.Response): boolean {
+  if (!req.session || req.session.role !== "admin" || req.session.adminRole !== "super_admin") {
+    res.status(403).json({ error: "Only the Super Administrator can view or modify SMTP email settings." });
+    return false;
+  }
+  return true;
+}
+
+app.get("/api/db/settings/smtp", async (req, res) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const config = await loadSmtpConfig(true);
+    res.json({ config });
+  } catch (err: any) { safeInternalError(res, err, "GET /api/db/settings/smtp"); }
+});
+
+app.put("/api/db/settings/smtp", async (req, res) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const { host, port, username, password, fromEmail, fromName, enabled } = req.body || {};
+    const config = await saveSmtpSettings(
+      { host, port, username, password, fromEmail, fromName, enabled },
+      req.session!.email,
+    );
+    try {
+      await getDb().from("audit_logs").insert({
+        id: uid("log"),
+        action: "SMTP Settings Updated",
+        user_role: "Admin",
+        user_email: req.session!.email,
+        details: `Updated SMTP mail configuration (${config.host}:${config.port}, user: ${config.username || "none"}).`,
+      });
+    } catch { /* best-effort */ }
+    res.json({ ok: true, config });
+  } catch (err: any) {
+    if (err instanceof SmtpDeliveryError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    safeInternalError(res, err, "PUT /api/db/settings/smtp");
+  }
+});
+
+app.post("/api/db/settings/smtp/test", async (req, res) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const { host, port, username, password, fromEmail, fromName, testTo } = req.body || {};
+    const trimmedTo = String(testTo || "").trim();
+    if (trimmedTo && !isValidEmail(trimmedTo)) {
+      res.status(400).json({ error: "Invalid test recipient email address." });
+      return;
+    }
+    const result = await verifySmtpConnection({
+      host,
+      port: port ? Number(port) : undefined,
+      username,
+      password,
+      fromEmail,
+      fromName,
+      testTo: trimmedTo || undefined,
+    });
+    if (!result.ok) {
+      res.status(502).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err: any) { safeInternalError(res, err, "POST /api/db/settings/smtp/test"); }
+});
+
+app.delete("/api/db/settings/smtp/password", async (req, res) => {
+  if (!requireSuperAdminOnly(req, res)) return;
+  try {
+    const config = await clearSavedSmtpPassword(req.session!.email);
+    try {
+      await getDb().from("audit_logs").insert({
+        id: uid("log"),
+        action: "SMTP Password Removed",
+        user_role: "Admin",
+        user_email: req.session!.email,
+        details: "Removed database-stored SMTP password.",
+      });
+    } catch { /* best-effort */ }
+    res.json({ ok: true, config });
+  } catch (err: any) { safeInternalError(res, err, "DELETE /api/db/settings/smtp/password"); }
+});
+
+// ==========================================
 // RBAC & ERROR HELPERS
 // ==========================================
 
@@ -551,15 +651,17 @@ app.post("/api/db/auth/change-password", async (req, res) => {
   } catch (err: any) { safeInternalError(res, err, "change-password"); }
 });
 
-// Outbound email from auth flows (best effort — never blocks auth flow).
-async function sendMailBestEffort(to: string, subject: string, html: string): Promise<boolean> {
-  if (!SMTP_USER || !SMTP_PASS) return false;
-  try {
-    await transporter.sendMail({ from: `"Mi Advantage" <${SMTP_FROM}>`, to, subject, html });
-    return true;
-  } catch {
-    return false;
-  }
+function buildOtpEmailHtml(intro: string, code: string): string {
+  return `<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;"><h2 style="color:#059669;margin-top:0;">Mi Advantage</h2><p style="color:#334155;font-size:14px;">${intro}</p><div style="background:#f8fafc;border:2px dashed #059669;border-radius:12px;padding:18px;text-align:center;margin:20px 0;"><span style="font-size:28px;font-weight:900;letter-spacing:4px;color:#0f172a;font-family:monospace;">${code}</span></div><p style="font-size:12px;color:#64748b;">This code expires in 15 minutes. If you did not request it, ignore this email.</p></div>`;
+}
+
+function otpCandidates(raw: unknown): string[] {
+  const c = String(raw || "").trim().toUpperCase();
+  if (!c) return [];
+  const list = [c];
+  if (/^\d{6}$/.test(c)) list.push(`MA-${c}`);
+  else if (/^MA-(\d{6})$/.test(c)) list.push(c.slice(3));
+  return list;
 }
 
 // --- Restricted: Admin registration ---
@@ -575,6 +677,7 @@ app.post("/api/db/auth/register-admin", async (req, res) => {
   }
 
   try {
+    await ensureEmailSchema();
     const { data: anyAdmin, error: countErr } = await getDb().from("admins").select("id").limit(1);
     if (countErr) throw countErr;
     const isBootstrap = !anyAdmin || anyAdmin.length === 0;
@@ -610,33 +713,59 @@ app.post("/api/db/auth/register-admin", async (req, res) => {
       res.status(409).json({ error: "An administrator with this email already exists." }); return;
     }
     const id = uid("admin");
+    const smtpReady = await isSmtpConfigured();
+    const shouldVerifyViaEmail = isBootstrap && smtpReady;
     const { error: insertErr } = await getDb().from("admins").insert({
       id, name: String(name).trim(), email: lowerEmail, password: hashedPassword,
-      role: adminRole, status: "active", email_verified: isSuperAdmin,
+      role: adminRole, status: "active", email_verified: isSuperAdmin ? true : !shouldVerifyViaEmail,
     });
     if (insertErr) throw insertErr;
 
-    if (!isSuperAdmin) {
+    let emailSent = false;
+    let emailError: string | null = null;
+    if (shouldVerifyViaEmail) {
       const code = generateOtpCode();
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      const vcodeId = uid("vcode");
       const { error: vcErr } = await getDb().from("verification_codes").insert({
-        id: uid("vcode"), email: lowerEmail, code, purpose: "signup", user_type: "admin",
+        id: vcodeId, email: lowerEmail, code, purpose: "signup", user_type: "admin",
         expires_at: expiresAt, used: false,
       });
       if (vcErr) throw vcErr;
-      await sendMailBestEffort(
-        lowerEmail,
-        "Verify your Mi Advantage account",
-        `<p>Your verification code is: <strong>${code}</strong></p><p>This code expires in 15 minutes.</p>`,
-      );
+      try {
+        await sendSmtpMailStrict({
+          to: lowerEmail,
+          subject: "Verify your Mi Advantage account",
+          html: buildOtpEmailHtml("Use the verification code below to activate your Mi Advantage administrator account:", code),
+        });
+        emailSent = true;
+      } catch (err: any) {
+        await poolQuery("DELETE FROM verification_codes WHERE id = ?", [vcodeId]).catch(() => {});
+        await poolQuery("DELETE FROM admins WHERE id = ?", [id]).catch(() => {});
+        if (err instanceof SmtpDeliveryError) {
+          res.status(err.status).json({ error: err.message, code: err.code });
+          return;
+        }
+        throw err;
+      }
     }
-    res.json({ ok: true, message: isSuperAdmin ? "Administrator account created." : "Account created. Check your email for the verification code." });
+    res.json({
+      ok: true,
+      emailSent,
+      emailError,
+      requiresVerification: shouldVerifyViaEmail,
+      message: isSuperAdmin
+        ? "Administrator account created."
+        : emailSent
+          ? "Account created. Check your email for the verification code."
+          : "Administrator account created.",
+    });
   } catch (err: any) { safeInternalError(res, err, "register-admin"); }
 });
 
-// --- Public: Dedicated Shop Self-Registration ---
-// Always forces status="pending", discount_percent=10, email_verified=false,
-// hashes the password server-side, and sends the verification OTP server-side.
+// --- Public: Dedicated Shop Self-Registration (authentic SMTP OTP before account creation) ---
+// Sends a real-email OTP via SMTP and stores the hashed pending application in verification_codes.payload_json.
+// The `shops` row (status="pending", discount_percent=10, email_verified=true) is inserted ONLY after OTP verification.
 app.post("/api/db/auth/register-shop", async (req, res) => {
   const rl = signupRateLimit.check(clientIpOf(req));
   if (!rl.allowed) {
@@ -645,6 +774,7 @@ app.post("/api/db/auth/register-shop", async (req, res) => {
   }
 
   try {
+    await ensureEmailSchema();
     const {
       shop_name, email, password, contract, rdb_certificate,
       business_type, discount_scope, description,
@@ -670,60 +800,66 @@ app.post("/api/db/auth/register-shop", async (req, res) => {
       return;
     }
 
-    const { data: existingCodes } = await getDb().from("shops").select("qr_code");
-    const taken = new Set((existingCodes || []).map((r: any) => String(r.qr_code || "").toUpperCase()));
-    let qrCode = "";
-    for (let i = 0; i < 40; i++) {
-      const candidate = `SHOP-${crypto.randomInt(1000, 10000)}`;
-      if (!taken.has(candidate)) { qrCode = candidate; break; }
-    }
-    if (!qrCode) qrCode = `SHOP-${Date.now().toString().slice(-6)}`;
-
     const allowedBiz = new Set(["retail", "restaurant", "cafe", "hotel", "services", "other"]);
     const allowedScope = new Set(["all", "drinks", "food", "rooms", "services"]);
     const biz = allowedBiz.has(String(business_type || "").toLowerCase()) ? String(business_type).toLowerCase() : "retail";
     const scope = allowedScope.has(String(discount_scope || "").toLowerCase()) ? String(discount_scope).toLowerCase() : "all";
 
     const hashedPassword = await hashPassword(password);
-    const id = uid("shop");
-    const { error: insertErr } = await getDb().from("shops").insert({
-      id,
+    const pendingPayload = JSON.stringify({
       shop_name: cleanName,
-      discount_percent: 10,
       email: lowerEmail,
-      password: hashedPassword,
-      qr_code: qrCode,
-      description: String(description || "").trim().slice(0, 1000),
+      password_hash: hashedPassword,
       business_type: biz,
       discount_scope: scope,
-      status: "pending",
-      contract: typeof contract === "string" ? contract : null,
-      rdb_certificate: typeof rdb_certificate === "string" ? rdb_certificate : null,
-      email_verified: false,
+      description: String(description || "").trim().slice(0, 1000),
+      contract: typeof contract === "string" && contract.trim() ? contract : null,
+      rdb_certificate: typeof rdb_certificate === "string" && rdb_certificate.trim() ? rdb_certificate : null,
     });
-    if (insertErr) throw insertErr;
+
+    await poolQuery(
+      "UPDATE verification_codes SET used = 1 WHERE LOWER(email) = ? AND purpose = 'signup' AND user_type = 'shop' AND used = 0",
+      [lowerEmail],
+    );
 
     const code = generateOtpCode();
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-    await getDb().from("verification_codes").insert({
-      id: uid("vcode"), email: lowerEmail, code, purpose: "signup", user_type: "shop",
-      expires_at: expiresAt, used: false,
+    const vcodeId = uid("vcode");
+    const { error: vcErr } = await getDb().from("verification_codes").insert({
+      id: vcodeId,
+      email: lowerEmail,
+      code,
+      purpose: "signup",
+      user_type: "shop",
+      expires_at: expiresAt,
+      used: false,
+      payload_json: pendingPayload,
     });
-
-    const emailSent = await sendMailBestEffort(
-      lowerEmail,
-      "Verify Your Email - Mi Advantage",
-      `<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;"><h2 style="color:#059669;margin-top:0;">Mi Advantage</h2><p>Thank you for registering your shop! Use the code below to verify your email address:</p><div style="background:#f8fafc;border:2px dashed #059669;border-radius:12px;padding:18px;text-align:center;margin:20px 0;"><span style="font-size:28px;font-weight:900;letter-spacing:4px;color:#0f172a;font-family:monospace;">${code}</span></div><p style="font-size:12px;color:#64748b;">This code expires in 15 minutes.</p></div>`,
-    );
+    if (vcErr) throw vcErr;
 
     try {
-      await getDb().from("audit_logs").insert({
-        id: uid("log"), action: "Shop Application Submitted", user_role: "Shop",
-        user_email: lowerEmail, details: `New shop "${cleanName}" submitted registration awaiting approval.`,
+      await sendSmtpMailStrict({
+        to: lowerEmail,
+        subject: "Verify Your Email - Mi Advantage",
+        html: buildOtpEmailHtml(
+          `Thank you for applying to join Mi Advantage as <strong>${cleanName.replace(/[<>&"]/g, "")}</strong>! Enter this OTP code to verify your email address and submit your shop application:`,
+          code,
+        ),
       });
-    } catch { /* best-effort */ }
+    } catch (err: any) {
+      await poolQuery("DELETE FROM verification_codes WHERE id = ?", [vcodeId]).catch(() => {});
+      if (err instanceof SmtpDeliveryError) {
+        res.status(err.status).json({ error: err.message, code: err.code });
+        return;
+      }
+      throw err;
+    }
 
-    res.json({ ok: true, emailSent });
+    res.json({
+      ok: true,
+      emailSent: true,
+      message: "Verification OTP sent to your email. Enter the code to complete shop registration.",
+    });
   } catch (err: any) { safeInternalError(res, err, "register-shop"); }
 });
 
@@ -736,6 +872,7 @@ app.post("/api/db/auth/resend-verification", async (req, res) => {
   }
 
   try {
+    await ensureEmailSchema();
     const { email, userType } = req.body || {};
     const lowerEmail = String(email || "").toLowerCase().trim();
     if (!lowerEmail || !isValidEmail(lowerEmail)) {
@@ -743,6 +880,8 @@ app.post("/api/db/auth/resend-verification", async (req, res) => {
     }
 
     let foundType: "admin" | "shop" | null = null;
+    let pendingPayloadJson: string | null = null;
+
     if (userType !== "shop") {
       const { data: a } = await getDb().from("admins").select("id, email_verified").ilike("email", escapeLike(lowerEmail)).limit(1);
       if (a && a[0] && a[0].email_verified === false) foundType = "admin";
@@ -751,27 +890,69 @@ app.post("/api/db/auth/resend-verification", async (req, res) => {
       const { data: s } = await getDb().from("shops").select("id, email_verified").ilike("email", escapeLike(lowerEmail)).limit(1);
       if (s && s[0] && s[0].email_verified === false) foundType = "shop";
     }
-
-    if (foundType) {
-      const code = generateOtpCode();
-      const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
-      await getDb().from("verification_codes").insert({
-        id: uid("vcode"), email: lowerEmail, code, purpose: "signup", user_type: foundType,
-        expires_at: expiresAt, used: false,
-      });
-      await sendMailBestEffort(
-        lowerEmail,
-        "Verify Your Email - Mi Advantage",
-        `<p>Your verification code is: <strong>${code}</strong></p><p>This code expires in 15 minutes.</p>`,
+    if (!foundType && userType !== "admin") {
+      const [pendingRows]: any = await poolQuery(
+        `SELECT payload_json
+           FROM verification_codes
+          WHERE LOWER(email) = ? AND purpose = 'signup' AND user_type = 'shop'
+            AND payload_json IS NOT NULL
+          ORDER BY created_at DESC
+          LIMIT 1`,
+        [lowerEmail],
       );
+      if (pendingRows?.[0]?.payload_json) {
+        foundType = "shop";
+        pendingPayloadJson = String(pendingRows[0].payload_json);
+      }
     }
 
-    // Generic response prevents email enumeration
-    res.json({ ok: true, message: "If an unverified account exists for this email, a verification code has been sent." });
+    if (foundType) {
+      await poolQuery(
+        "UPDATE verification_codes SET used = 1 WHERE LOWER(email) = ? AND purpose = 'signup' AND used = 0",
+        [lowerEmail],
+      );
+      const code = generateOtpCode();
+      const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      const vcodeId = uid("vcode");
+      const { error: vcErr } = await getDb().from("verification_codes").insert({
+        id: vcodeId, email: lowerEmail, code, purpose: "signup", user_type: foundType,
+        expires_at: expiresAt, used: false, payload_json: pendingPayloadJson,
+      });
+      if (vcErr) throw vcErr;
+
+      try {
+        await sendSmtpMailStrict({
+          to: lowerEmail,
+          subject: "Verify Your Email - Mi Advantage",
+          html: buildOtpEmailHtml("Use this verification code to verify your email address:", code),
+        });
+      } catch (err: any) {
+        await poolQuery("DELETE FROM verification_codes WHERE id = ?", [vcodeId]).catch(() => {});
+        if (err instanceof SmtpDeliveryError) {
+          res.status(err.status).json({ ok: false, emailSent: false, error: err.message, code: err.code });
+          return;
+        }
+        throw err;
+      }
+
+      res.json({
+        ok: true,
+        emailSent: true,
+        message: "A fresh verification code has been sent to your email.",
+      });
+      return;
+    }
+
+    // Generic response prevents email enumeration for unknown emails
+    res.json({
+      ok: true,
+      emailSent: false,
+      message: "If an unverified account exists for this email, a verification code has been sent.",
+    });
   } catch (err: any) { safeInternalError(res, err, "resend-verification"); }
 });
 
-// --- Public: Verify email code ---
+// --- Public: Verify email code (also finalizes pending pre-verified shop signups) ---
 app.post("/api/db/auth/verify-email", async (req, res) => {
   const rl = authRateLimit.check(clientIpOf(req));
   if (!rl.allowed) {
@@ -780,27 +961,96 @@ app.post("/api/db/auth/verify-email", async (req, res) => {
   }
 
   try {
+    await ensureEmailSchema();
     const { email, code, purpose } = req.body || {};
     if (!email || !code) {
       res.status(400).json({ error: "Email and code are required." }); return;
     }
     const lowerEmail = String(email).toLowerCase().trim();
-    const p = purpose || "signup";
-    const { data: rows, error: lookupErr } = await getDb()
-      .from("verification_codes").select("*")
-      .ilike("email", escapeLike(lowerEmail)).eq("code", String(code).trim()).eq("purpose", p).eq("used", false)
-      .order("created_at", { ascending: false }).limit(1);
-    if (lookupErr) throw lookupErr;
-    const record = (rows || [])[0];
+    const candidates = otpCandidates(code);
+    if (candidates.length === 0) {
+      res.status(400).json({ error: "Invalid verification code." }); return;
+    }
+    const p = String(purpose || "signup");
+    const placeholders = candidates.map(() => "?").join(", ");
+    const [rows]: any = await poolQuery(
+      `SELECT *
+         FROM verification_codes
+        WHERE LOWER(email) = ? AND UPPER(code) IN (${placeholders}) AND purpose = ? AND used = 0
+        ORDER BY created_at DESC
+        LIMIT 1`,
+      [lowerEmail, ...candidates, p],
+    );
+    const record = rows?.[0];
     if (!record) {
       res.status(400).json({ error: "Invalid verification code." }); return;
     }
     if (new Date(record.expires_at) < new Date()) {
       res.status(400).json({ error: "Verification code expired. Request a new one." }); return;
     }
-    const { error: usedErr } = await getDb()
-      .from("verification_codes").update({ used: true }).eq("id", record.id);
-    if (usedErr) throw usedErr;
+
+    const [markRes]: any = await poolQuery(
+      "UPDATE verification_codes SET used = 1 WHERE id = ? AND used = 0",
+      [record.id],
+    );
+    if (!markRes || markRes.affectedRows !== 1) {
+      res.status(400).json({ error: "Verification code has already been used." });
+      return;
+    }
+
+    if (p === "signup" && record.user_type === "shop" && record.payload_json) {
+      let pending: any = null;
+      try { pending = JSON.parse(String(record.payload_json)); } catch { pending = null; }
+      if (!pending || !pending.shop_name || !pending.password_hash) {
+        res.status(400).json({ error: "Signup session invalid or expired. Please submit your details again." });
+        return;
+      }
+
+      const { data: existingShop } = await getDb()
+        .from("shops").select("id").ilike("email", escapeLike(lowerEmail)).limit(1);
+      if ((existingShop || []).length > 0) {
+        res.status(409).json({ error: "A shop with this email is already registered. Sign in at /login." });
+        return;
+      }
+
+      const { data: existingCodes } = await getDb().from("shops").select("qr_code");
+      const taken = new Set((existingCodes || []).map((r: any) => String(r.qr_code || "").toUpperCase()));
+      let qrCode = "";
+      for (let i = 0; i < 40; i++) {
+        const candidate = `SHOP-${crypto.randomInt(1000, 10000)}`;
+        if (!taken.has(candidate)) { qrCode = candidate; break; }
+      }
+      if (!qrCode) qrCode = `SHOP-${Date.now().toString().slice(-6)}`;
+
+      const shopId = uid("shop");
+      const { error: insertErr } = await getDb().from("shops").insert({
+        id: shopId,
+        shop_name: String(pending.shop_name).trim(),
+        discount_percent: 10,
+        email: lowerEmail,
+        password: pending.password_hash,
+        qr_code: qrCode,
+        description: String(pending.description || ""),
+        business_type: String(pending.business_type || "retail"),
+        discount_scope: String(pending.discount_scope || "all"),
+        status: "pending",
+        contract: pending.contract || null,
+        rdb_certificate: pending.rdb_certificate || null,
+        email_verified: true,
+      });
+      if (insertErr) throw insertErr;
+
+      try {
+        await getDb().from("audit_logs").insert({
+          id: uid("log"), action: "Shop Application Submitted", user_role: "Shop",
+          user_email: lowerEmail, details: `New email-verified shop "${pending.shop_name}" submitted registration awaiting approval.`,
+        });
+      } catch { /* best-effort */ }
+
+      res.json({ ok: true, userType: "shop", finalized: true });
+      return;
+    }
+
     if (p === "signup") {
       const table = record.user_type === "admin" ? "admins" : "shops";
       if (!validateTable(table)) { res.status(400).json({ error: "Invalid user type." }); return; }
@@ -821,6 +1071,7 @@ app.post("/api/db/auth/request-reset", async (req, res) => {
   }
 
   try {
+    await ensureEmailSchema();
     const { email } = req.body || {};
     if (!email) { res.status(400).json({ error: "Email is required." }); return; }
     const lowerEmail = String(email).toLowerCase().trim();
@@ -841,11 +1092,11 @@ app.post("/api/db/auth/request-reset", async (req, res) => {
         expires_at: expiresAt, used: false,
       });
       if (vcErr) throw vcErr;
-      await sendMailBestEffort(
-        lowerEmail,
-        "Mi Advantage password reset code",
-        `<p>Your password reset code is: <strong>${code}</strong></p><p>Use this code to reset your account password.</p><p>This code expires in 15 minutes.</p>`,
-      );
+      await sendSmtpMailBestEffort({
+        to: lowerEmail,
+        subject: "Mi Advantage password reset code",
+        html: buildOtpEmailHtml("Use this code to reset your account password:", code),
+      });
     }
     res.json({ ok: true, message: "If an account exists for this email, a password reset code has been sent." });
   } catch (err: any) { safeInternalError(res, err, "request-reset"); }
@@ -868,19 +1119,30 @@ app.post("/api/db/auth/reset-password", async (req, res) => {
       res.status(400).json({ error: "New password must be at least 6 characters." }); return;
     }
     const lowerEmail = String(email).toLowerCase().trim();
-    const { data: rows, error: lookupErr } = await getDb()
-      .from("verification_codes").select("*")
-      .ilike("email", escapeLike(lowerEmail)).eq("code", String(code).trim()).eq("purpose", "password_reset").eq("used", false)
-      .order("created_at", { ascending: false }).limit(1);
-    if (lookupErr) throw lookupErr;
-    const record = (rows || [])[0];
+    const candidates = otpCandidates(code);
+    if (candidates.length === 0) { res.status(400).json({ error: "Invalid reset code." }); return; }
+    const placeholders = candidates.map(() => "?").join(", ");
+    const [rows]: any = await poolQuery(
+      `SELECT *
+         FROM verification_codes
+        WHERE LOWER(email) = ? AND UPPER(code) IN (${placeholders}) AND purpose = 'password_reset' AND used = 0
+        ORDER BY created_at DESC
+        LIMIT 1`,
+      [lowerEmail, ...candidates],
+    );
+    const record = rows?.[0];
     if (!record) { res.status(400).json({ error: "Invalid reset code." }); return; }
     if (new Date(record.expires_at) < new Date()) {
       res.status(400).json({ error: "Reset code expired." }); return;
     }
-    const { error: usedErr } = await getDb()
-      .from("verification_codes").update({ used: true }).eq("id", record.id);
-    if (usedErr) throw usedErr;
+    const [markRes]: any = await poolQuery(
+      "UPDATE verification_codes SET used = 1 WHERE id = ? AND used = 0",
+      [record.id],
+    );
+    if (!markRes || markRes.affectedRows !== 1) {
+      res.status(400).json({ error: "Reset code already used." });
+      return;
+    }
     const table = record.user_type === "admin" ? "admins" : "shops";
     const hashed = await hashPassword(newPassword);
     const { data: updated, error: pwErr } = await getDb()
@@ -1483,34 +1745,19 @@ app.delete("/api/db/:table/:id", async (req, res) => {
 });
 
 // ==========================================
-// EMAIL (authenticated admin/manager only)
+// EMAIL (dynamic DB + .env SMTP, authenticated admin/manager only)
 // ==========================================
-
-const SMTP_HOST = process.env.SMTP_HOST || "smtp.gmail.com";
-const SMTP_PORT = Number(process.env.SMTP_PORT || 587);
-const SMTP_USER = process.env.SMTP_USER || "";
-const SMTP_PASS = (process.env.SMTP_PASS || "").replace(/\s+/g, "");
-const SMTP_FROM = process.env.SMTP_FROM_EMAIL || SMTP_USER;
-
-const transporter = nodemailer.createTransport({
-  host: SMTP_HOST,
-  port: SMTP_PORT,
-  secure: SMTP_PORT === 465,
-  auth: { user: SMTP_USER, pass: SMTP_PASS },
-  connectionTimeout: 10000,
-  greetingTimeout: 10000,
-  socketTimeout: 15000,
-});
 
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
 // Liveness probe: minimal public info (no SMTP_FROM email leak)
-app.get(["/api/health", "/health", "/api/health/"], (_req, res) => {
+app.get(["/api/health", "/health", "/api/health/"], async (_req, res) => {
+  const smtp = await isSmtpConfigured().catch(() => false);
   res.json({
     ok: true,
-    smtp: Boolean(SMTP_USER && SMTP_PASS),
+    smtp,
     uptime: Math.round(process.uptime()),
   });
 });
@@ -1520,17 +1767,12 @@ app.get("/api/health/smtp", async (req, res) => {
   if (req.session?.role !== "admin") {
     res.status(403).json({ error: "Administrator session required." }); return;
   }
-  if (!SMTP_USER || !SMTP_PASS) {
-    res.status(503).json({ ok: false, smtp: false, error: "SMTP credentials not configured." });
+  const result = await verifySmtpConnection();
+  if (!result.ok) {
+    res.status(503).json({ ok: false, smtp: false, error: result.error || "SMTP verification failed." });
     return;
   }
-  try {
-    await transporter.verify();
-    res.json({ ok: true, smtp: true, from: SMTP_FROM });
-  } catch (err: any) {
-    console.error("SMTP verify error:", err?.message || err);
-    res.status(503).json({ ok: false, smtp: false, error: "SMTP verification failed." });
-  }
+  res.json({ ok: true, smtp: true, from: result.fromEmail, host: result.host, port: result.port, source: result.source });
 });
 
 // Authenticated admin/manager outbound email (shop approval/rejection notices, etc.).
@@ -1562,21 +1804,12 @@ app.post("/api/send-email", async (req, res) => {
     res.status(429).json({ success: false, error: "Too many email requests. Please try again later." });
     return;
   }
-  if (!SMTP_USER || !SMTP_PASS) {
-    res.status(500).json({ success: false, error: "SMTP credentials not configured." });
-    return;
-  }
   try {
-    await transporter.sendMail({
-      from: `"Mi Advantage" <${SMTP_FROM}>`,
-      to,
-      subject,
-      html,
-    });
+    await sendSmtpMailStrict({ to, subject, html });
     res.json({ success: true });
   } catch (err: any) {
-    console.error("Email send failure:", err?.message || err);
-    res.status(500).json({ success: false, error: "Failed to send email." });
+    const status = err instanceof SmtpDeliveryError ? err.status : 500;
+    res.status(status).json({ success: false, error: err?.message || "Failed to send email." });
   }
 });
 

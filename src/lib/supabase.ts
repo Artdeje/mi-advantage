@@ -409,7 +409,7 @@ export class SupabaseDatabaseService {
     email: string,
     pass: string,
     role: "super_admin" | "admin" | "manager" = "admin",
-  ): Promise<{ admin: Admin | null; error: string | null }> {
+  ): Promise<{ admin: Admin | null; error: string | null; emailSent?: boolean; emailError?: string | null }> {
     const currentAdmins = await this.getAdmins();
     if (
       currentAdmins.some((a) => a.email.toLowerCase() === email.toLowerCase())
@@ -439,15 +439,22 @@ export class SupabaseDatabaseService {
     }
 
     // Send email verification code - new admins must verify before signing in
-    await this.sendVerificationCode(newAdmin.email, "admin");
+    const otpRes = await this.sendVerificationCodeDetailed(newAdmin.email, "admin");
 
     await this.addLog(
       "Admin Created",
       "Admin",
       this.currentUser?.email || "unknown",
-      `Registered new administrator account: ${name} (${email}) with role ${role}. Verification email sent.`,
+      otpRes.emailSent
+        ? `Registered new administrator account: ${name} (${email}) with role ${role}. Verification OTP sent.`
+        : `Registered new administrator account: ${name} (${email}) with role ${role}. Verification OTP failed: ${otpRes.error || "SMTP unavailable"}.`,
     );
-    return { admin: newAdmin, error: null };
+    return {
+      admin: newAdmin,
+      error: null,
+      emailSent: otpRes.emailSent,
+      emailError: otpRes.error,
+    };
   }
 
   async updateAdmin(
@@ -894,13 +901,21 @@ export class SupabaseDatabaseService {
 
   // --- Email verification codes (generated and emailed strictly server-side) ---
 
+  async sendVerificationCodeDetailed(
+    email: string,
+    userType: "admin" | "shop",
+    _purpose: "signup" | "password_reset" = "signup",
+  ): Promise<{ ok: boolean; emailSent: boolean; error: string | null }> {
+    return getSupabase().resendVerification(email.toLowerCase().trim(), userType);
+  }
+
   async sendVerificationCode(
     email: string,
     userType: "admin" | "shop",
     _purpose: "signup" | "password_reset" = "signup",
   ): Promise<boolean> {
-    const res = await getSupabase().resendVerification(email.toLowerCase().trim(), userType);
-    return res.ok;
+    const res = await this.sendVerificationCodeDetailed(email, userType, _purpose);
+    return res.ok && res.emailSent;
   }
 
   async verifyEmailCode(
@@ -1524,7 +1539,7 @@ export class SupabaseDatabaseService {
     name: string,
     email: string,
     pass: string,
-  ): Promise<{ success: boolean; error: string | null }> {
+  ): Promise<{ success: boolean; emailSent?: boolean; requiresVerification?: boolean; error: string | null }> {
     // Use the server's public registration endpoint (no auth required)
     const API_BASE = import.meta.env.VITE_API_URL || "";
     try {
@@ -1535,7 +1550,12 @@ export class SupabaseDatabaseService {
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) return { success: false, error: body.error || "Registration failed." };
-      return { success: true, error: null };
+      return {
+        success: true,
+        emailSent: Boolean(body.emailSent),
+        requiresVerification: Boolean(body.requiresVerification),
+        error: null,
+      };
     } catch (e: any) {
       return { success: false, error: e?.message || "Registration failed." };
     }

@@ -44,10 +44,18 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
   const [step, setStep] = useState<"form" | "verify" | "done">("form");
   const [verifyCode, setVerifyCode] = useState("");
   const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [resending, setResending] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
 
   useEffect(() => {
     db.getCustomization().then(setCust).catch(() => setCust(null));
   }, []);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
 
   const siteName = cust?.title || "Mi Advantage";
   const logoUrl = cust?.logo_url || "";
@@ -60,6 +68,7 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setVerifyError(null);
     setSuccess(null);
     if (!name.trim() || !email.trim() || !password) {
       setError("Business name, email and password are required.");
@@ -85,15 +94,12 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
         discountScope,
         description,
       );
-      if (res.success) {
-        setSuccess(
-          res.emailSent
-            ? "Application received! Enter the verification code we emailed you."
-            : "Application received! Ask an admin to verify your email, then wait for approval.",
-        );
-        setStep(res.emailSent ? "verify" : "done");
+      if (res.success && res.emailSent) {
+        setSuccess(`Verification OTP sent to ${email.trim()}. Enter the code from your inbox to complete registration.`);
+        setCooldown(30);
+        setStep("verify");
       } else {
-        setError(res.error || "Could not submit your application.");
+        setError(res.error || "Could not send verification OTP email. Please check your email address or try again.");
       }
     } catch (err: any) {
       setError(err?.message || "Registration error.");
@@ -105,23 +111,44 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
     setVerifyError(null);
+    setSuccess(null);
     if (!verifyCode.trim()) {
-      setVerifyError("Enter the verification code.");
+      setVerifyError("Enter the verification OTP code.");
       return;
     }
     setLoading(true);
     try {
       const res = await db.verifyEmailCode(email.trim(), verifyCode, "signup");
       if (res.success) {
-        setSuccess("Email verified! Your shop is now waiting for admin approval.");
+        setSuccess("Email verified! Your shop application is submitted and awaiting admin approval.");
         setStep("done");
       } else {
-        setVerifyError(res.error || "Invalid code.");
+        setVerifyError(res.error || "Invalid verification code.");
       }
     } catch (err: any) {
       setVerifyError(err?.message || "Verification error.");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    if (resending || cooldown > 0) return;
+    setVerifyError(null);
+    setSuccess(null);
+    setResending(true);
+    try {
+      const res = await db.sendVerificationCodeDetailed(email.trim(), "shop", "signup");
+      if (res.ok && res.emailSent) {
+        setSuccess(`A new OTP code has been emailed to ${email.trim()}.`);
+        setCooldown(30);
+      } else {
+        setVerifyError(res.error || "Failed to resend OTP email.");
+      }
+    } catch (err: any) {
+      setVerifyError(err?.message || "Failed to resend verification email.");
+    } finally {
+      setResending(false);
     }
   };
 
@@ -222,35 +249,64 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
                 <label className="flex items-center gap-2 w-full px-3 py-2.5 border border-dashed border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-500 dark:text-slate-400 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
                   <FileTextIcon className="w-4 h-4 shrink-0" />
                   <span className="truncate">{rdb ? "RDB attached" : "Upload file"}</span>
-                  <input type="file" accept="image/*,application/pdf" className="hidden" onChange={(e) => e.target.files?.[0] && readFile(e.target.files[0], setRdb)} />                </label>
+                  <input type="file" accept="image/*,application/pdf" className="hidden" onChange={(e) => e.target.files?.[0] && readFile(e.target.files[0], setRdb)} />
+                </label>
               </div>
             </div>
 
             <button type="submit" disabled={loading} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white rounded-xl text-xs font-semibold uppercase tracking-wider cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60 transition-all">
-              {loading ? <CircularLoader inline size="xs" tone="white" label="Submitting…" /> : <><StoreIcon className="w-4 h-4" /><span>Submit Application</span></>}
+              {loading ? <CircularLoader inline size="xs" tone="white" label="Sending OTP…" /> : <><StoreIcon className="w-4 h-4" /><span>Send Verification Code &amp; Submit</span></>}
             </button>
           </form>
         )}
 
         {step === "verify" && (
-          <form onSubmit={handleVerify} className="space-y-4 text-left">
+          <form onSubmit={handleVerify} className="space-y-4 text-left" id="shop-signup-verify-form">
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 p-3 text-xs text-slate-600 dark:text-slate-300">
+              We emailed a 15-minute OTP code to <span className="font-bold text-slate-800 dark:text-slate-100">{email}</span>.
+            </div>
             <div>
-              <label className={labelCls}>Verification Code</label>
-              <input type="text" required value={verifyCode} onChange={(e) => setVerifyCode(e.target.value)} placeholder="e.g. MA-123456" className={`${inputCls} font-mono tracking-wider`} />
+              <label className={labelCls}>Email Verification OTP</label>
+              <input
+                id="shop-signup-otp-input"
+                type="text"
+                required
+                value={verifyCode}
+                onChange={(e) => setVerifyCode(e.target.value)}
+                placeholder="MA-123456 or 123456"
+                className={`${inputCls} font-mono tracking-wider`}
+              />
             </div>
             <button type="submit" disabled={loading} className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white rounded-xl text-xs font-semibold uppercase tracking-wider cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60 transition-all">
-              {loading ? <CircularLoader inline size="xs" tone="white" label="Verifying…" /> : "Verify Email"}
+              {loading ? <CircularLoader inline size="xs" tone="white" label="Verifying…" /> : "Verify OTP & Complete Application"}
             </button>
+            <div className="flex items-center justify-between gap-2 text-xs pt-1">
+              <button
+                type="button"
+                disabled={resending || cooldown > 0}
+                onClick={handleResendOtp}
+                className="font-semibold text-emerald-600 dark:text-emerald-400 hover:underline disabled:opacity-50 cursor-pointer"
+              >
+                {resending ? "Sending…" : cooldown > 0 ? `Resend code (${cooldown}s)` : "Resend verification code"}
+              </button>
+              <button
+                type="button"
+                onClick={() => { setStep("form"); setVerifyCode(""); setVerifyError(null); setSuccess(null); }}
+                className="font-semibold text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+              >
+                &larr; Edit email / details
+              </button>
+            </div>
             {verifyError && <div className="bg-red-50 dark:bg-red-950/50 border border-red-100 dark:border-red-900 text-red-600 dark:text-red-400 p-3 rounded-xl text-xs text-center">{verifyError}</div>}
           </form>
         )}
 
         {step === "done" && (
-          <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-2xl p-5 text-center space-y-2">
+          <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-2xl p-5 text-center space-y-2" id="shop-signup-done-card">
             <CheckIcon className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" />
-            <p className="text-sm font-bold text-emerald-800 dark:text-emerald-200">Application submitted</p>
+            <p className="text-sm font-bold text-emerald-800 dark:text-emerald-200">Email verified &amp; application submitted</p>
             <p className="text-xs text-emerald-700 dark:text-emerald-300">
-              We&apos;ll review your shop and email you once it&apos;s approved. Then you can sign in at the shop portal.
+              Your email is verified. We&apos;ll review your shop application and email you once it&apos;s approved so you can sign in.
             </p>
           </div>
         )}

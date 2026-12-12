@@ -83,6 +83,7 @@ import LiveBadge from "./LiveBadge";
 import CircularLoader from "./CircularLoader";
 import ReferralsPanel, { ReferralMetricsStrip } from "./ReferralsPanel";
 import PaymentApiSettings from "./PaymentApiSettings";
+import SmtpSettingsCard from "./SmtpSettingsCard";
 import ShopCounterQr, { downloadShopQrSvg, printShopQrSvg } from "./ShopCounterQr";
 import {
   MemberCard,
@@ -306,13 +307,17 @@ export default function AdminDashboard({
   const [currentAdminRole, setCurrentAdminRole] = useState<'super_admin' | 'admin' | 'manager'>('admin');
   const [initialLoading, setInitialLoading] = useState(true);
 
-  // Admin Account CRUD Form state
+  // Admin Account CRUD Form state (hidden modal unless Add/Edit is triggered)
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [smtpModalOpen, setSmtpModalOpen] = useState(false);
   const [isEditingAdmin, setIsEditingAdmin] = useState<string | null>(null); // admin ID or null for creation
   const [adminFormName, setAdminFormName] = useState("");
   const [adminFormEmail, setAdminFormEmail] = useState("");
   const [adminFormPassword, setAdminFormPassword] = useState("");
   const [adminFormRole, setAdminFormRole] = useState<'super_admin' | 'admin' | 'manager'>('admin');
   const [adminMsg, setAdminMsg] = useState("");
+  const [adminListMsg, setAdminListMsg] = useState<{ type: "ok" | "warn" | "err"; text: string } | null>(null);
+  const [resendingAdminEmail, setResendingAdminEmail] = useState<string | null>(null);
 
 
 
@@ -1379,6 +1384,26 @@ export default function AdminDashboard({
   };
 
   // --- ADMIN ACCOUNTS CRUD HANDLERS ---
+  const openAddAdminModal = () => {
+    setIsEditingAdmin(null);
+    setAdminFormName("");
+    setAdminFormEmail("");
+    setAdminFormPassword("");
+    setAdminFormRole("admin");
+    setAdminMsg("");
+    setAdminModalOpen(true);
+  };
+
+  const resetAdminForm = () => {
+    setIsEditingAdmin(null);
+    setAdminFormName("");
+    setAdminFormEmail("");
+    setAdminFormPassword("");
+    setAdminFormRole('admin');
+    setAdminMsg("");
+    setAdminModalOpen(false);
+  };
+
   const handleSaveAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminFormName || !adminFormEmail) {
@@ -1386,6 +1411,7 @@ export default function AdminDashboard({
       return;
     }
     setAdminMsg("");
+    setAdminListMsg(null);
     try {
       if (isEditingAdmin) {
         const { error } = await db.updateAdmin(isEditingAdmin, {
@@ -1397,7 +1423,7 @@ export default function AdminDashboard({
         if (error) {
           setAdminMsg(error);
         } else {
-          setAdminMsg("Administrator settings updated successfully!");
+          setAdminListMsg({ type: "ok", text: "Administrator settings updated successfully!" });
           resetAdminForm();
           await loadData();
         }
@@ -1406,7 +1432,7 @@ export default function AdminDashboard({
           setAdminMsg("Password is required for new administrator profiles.");
           return;
         }
-        const { error } = await db.createAdmin(
+        const { error, emailSent, emailError } = await db.createAdmin(
           adminFormName,
           adminFormEmail,
           adminFormPassword,
@@ -1415,8 +1441,16 @@ export default function AdminDashboard({
         if (error) {
           setAdminMsg(error);
         } else {
-          setAdminMsg(
-            "Admin registered successfully. A verification email was sent - the new admin must verify before signing in.",
+          setAdminListMsg(
+            emailSent
+              ? {
+                  type: "ok",
+                  text: `Admin created! A verification OTP was emailed to ${adminFormEmail.trim()} — they must verify on first sign-in.`,
+                }
+              : {
+                  type: "warn",
+                  text: `Admin created (Unverified), but the verification OTP email could not be sent${emailError ? `: ${emailError}` : ". Check Email / SMTP Settings below and use Resend OTP."}`,
+                },
           );
           resetAdminForm();
           await loadData();
@@ -1427,20 +1461,35 @@ export default function AdminDashboard({
     }
   };
 
-  const resetAdminForm = () => {
-    setIsEditingAdmin(null);
-    setAdminFormName("");
-    setAdminFormEmail("");
-    setAdminFormPassword("");
-    setAdminFormRole('admin');
-  };
-
   const handleEditAdminClick = (admin: Admin) => {
     setIsEditingAdmin(admin.id);
     setAdminFormName(admin.name);
     setAdminFormEmail(admin.email);
     setAdminFormPassword("");
     setAdminFormRole(admin.role || 'admin');
+    setAdminMsg("");
+    setAdminModalOpen(true);
+  };
+
+  const handleResendAdminOtp = async (admin: Admin) => {
+    setAdminListMsg(null);
+    setResendingAdminEmail(admin.email);
+    try {
+      const res = await db.sendVerificationCodeDetailed(admin.email, "admin", "signup");
+      if (res.ok && res.emailSent) {
+        setAdminListMsg({
+          type: "ok",
+          text: `Fresh verification OTP sent to ${admin.email}.`,
+        });
+      } else {
+        setAdminListMsg({
+          type: "err",
+          text: res.error || `Failed to send verification OTP to ${admin.email}.`,
+        });
+      }
+    } finally {
+      setResendingAdminEmail(null);
+    }
   };
 
   const handleDeleteAdminClick = async (id: string) => {
@@ -2178,7 +2227,7 @@ export default function AdminDashboard({
   const adminLive = useLiveRefresh(refreshLive, {
     intervalMs: 2000,
     enabled: activeTab !== "customization" && activeTab !== "payments",
-    pause: shopModalOpen || cardModalOpen || !!qrModalShop,
+    pause: shopModalOpen || cardModalOpen || adminModalOpen || smtpModalOpen || !!qrModalShop,
   });
 
   // Give every shop missing a guest-scan QR a valid unique one.
@@ -4825,80 +4874,247 @@ export default function AdminDashboard({
         )}
 
         {activeTab === "admins" && currentAdminRole === "super_admin" && (
-          <div
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-6"
-            id="admin-admins-panel"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 pb-4 border-b border-slate-100 dark:border-slate-800">
-              <div>
+          <div className="space-y-6">
+            <div
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-6"
+              id="admin-admins-panel"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-4 border-b border-slate-100 dark:border-slate-800">
                 <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">
                   Administrator Accounts Management
                 </h3>
-              </div>
-              {isEditingAdmin && (
-                <button onClick={resetAdminForm} className="px-3 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg text-[10px] font-bold uppercase transition-all">Cancel Edit / Add New</button>
-              )}
-            </div>
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-              <form onSubmit={handleSaveAdmin} className="lg:col-span-5 space-y-4 bg-slate-50 dark:bg-slate-900 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 text-xs">
-                <h4 className="font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider text-[11px] mb-2 flex items-center gap-1.5">
-                  {isEditingAdmin ? <Edit className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> : <Plus className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />}
-                  <span>{isEditingAdmin ? "Edit Administrator Profile" : "Register New Administrator"}</span>
-                </h4>
-                <div>
-                  <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Full Name</label>
-                  <input type="text" required value={adminFormName} onChange={(e) => setAdminFormName(e.target.value)} placeholder="e.g. Marie Claire Uwineza" className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold" />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Corporate Email Address</label>
-                  <div className="relative">
-                    <Mail className="absolute left-3 top-3.5 w-4 h-4 text-slate-400" />
-                    <input type="email" required value={adminFormEmail} onChange={(e) => setAdminFormEmail(e.target.value)} placeholder="admin.corporate@miadvantage.com" className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold" />
-                  </div>
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Administrator Role</label>
-                  <select value={adminFormRole} onChange={(e) => setAdminFormRole(e.target.value as 'super_admin' | 'admin' | 'manager')} className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold">
-                    <option value="manager">Manager (limited - no admin or branding access)</option>
-                    <option value="admin">Standard Admin</option>
-                    <option value="super_admin">Super Admin (manages other admins)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">{isEditingAdmin ? "Change Password (Leave blank to keep current)" : "Account Password"}</label>
-                  <div className="relative">
-                    <Lock className="absolute left-3 top-3.5 w-4 h-4 text-slate-400" />
-                    <input type="password" autoComplete="new-password" required={!isEditingAdmin} value={adminFormPassword} onChange={(e) => setAdminFormPassword(e.target.value)} placeholder={isEditingAdmin ? "••••••••" : "Password credential"} className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold" />
-                  </div>
-                </div>
-                <button type="submit" className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold uppercase tracking-wider rounded-xl transition-all shadow-sm flex items-center justify-center gap-1.5 cursor-pointer">
-                  <span>{isEditingAdmin ? "Update Administrator Settings" : "Create Admin Credentials"}</span>
+                <button
+                  id="admins-add-btn"
+                  type="button"
+                  onClick={openAddAdminModal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold uppercase tracking-wider transition-all shadow-sm cursor-pointer active:scale-95"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Administrator</span>
                 </button>
-                {adminMsg && (<div className="p-3 bg-slate-200/50 dark:bg-slate-700 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 rounded-xl text-center font-bold">{adminMsg}</div>)}
-              </form>
-              <div className="lg:col-span-7 space-y-3">
-                <h4 className="font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider text-[11px] mb-2">Platform Administrator Registry</h4>
-                <div className="space-y-2.5 max-h-[450px] overflow-y-auto pr-1">
+              </div>
+
+              {adminListMsg && (
+                <div
+                  id="admin-list-notice"
+                  className={`mb-4 px-3.5 py-2.5 rounded-xl text-xs font-semibold border flex items-start gap-2 ${
+                    adminListMsg.type === "ok"
+                      ? "bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800"
+                      : adminListMsg.type === "warn"
+                        ? "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900"
+                        : "bg-red-50 text-red-700 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-900"
+                  }`}
+                >
+                  {adminListMsg.type === "ok" ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  )}
+                  <span>{adminListMsg.text}</span>
+                </div>
+              )}
+
+              <div className="space-y-3">
+                <h4 className="font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider text-[11px]">
+                  Platform Administrator Registry ({adminsList.length})
+                </h4>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[520px] overflow-y-auto pr-1">
                   {adminsList.map((adm) => (
-                    <div key={adm.id} className="p-3.5 border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-4 text-xs hover:border-emerald-200 dark:hover:border-emerald-700 transition-all">
+                    <div
+                      key={adm.id}
+                      className="p-3.5 border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-3 text-xs hover:border-emerald-200 dark:hover:border-emerald-700 transition-all"
+                    >
                       <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-slate-800 dark:text-slate-100 text-sm">{adm.name}</span>
-                          {adm.role === "super_admin" && (<span className="bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-900 text-[8px] font-bold uppercase px-1.5 py-0.5 rounded">Super Admin</span>)}
-                          {adm.role !== "super_admin" && adm.email_verified !== true && (<span className="bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900 text-[8px] font-bold uppercase px-1.5 py-0.5 rounded">Unverified</span>)}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-slate-800 dark:text-slate-100 text-sm truncate">
+                            {adm.name}
+                          </span>
+                          {adm.role === "super_admin" ? (
+                            <span className="bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-900 text-[8px] font-bold uppercase px-1.5 py-0.5 rounded">
+                              Super Admin
+                            </span>
+                          ) : (
+                            <span className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-[8px] font-bold uppercase px-1.5 py-0.5 rounded">
+                              {adm.role || "admin"}
+                            </span>
+                          )}
+                          {adm.role !== "super_admin" && adm.email_verified !== true && (
+                            <span className="bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900 text-[8px] font-bold uppercase px-1.5 py-0.5 rounded">
+                              Unverified
+                            </span>
+                          )}
                         </div>
-                        <p className="text-slate-500 dark:text-slate-400 font-semibold truncate">{adm.email}</p>
-                        <span className="text-[10px] text-slate-400 block font-semibold">Registered: {new Date(adm.created_at).toLocaleDateString()}{adm.status === "active" ? "" : ` • Status: ${adm.status}`}</span>
+                        <p className="text-slate-500 dark:text-slate-400 font-semibold truncate">
+                          {adm.email}
+                        </p>
+                        <span className="text-[10px] text-slate-400 block font-semibold">
+                          Registered: {new Date(adm.created_at).toLocaleDateString()}
+                          {adm.status === "active" ? "" : ` • Status: ${adm.status}`}
+                        </span>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        <button onClick={() => handleEditAdminClick(adm)} className="p-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-lg transition-all cursor-pointer" title="Edit Admin Account"><Edit className="w-3.5 h-3.5" /></button>
-                        {adm.role !== "super_admin" && (<button onClick={() => handleDeleteAdminClick(adm.id)} className="p-1.5 bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900 hover:bg-red-50 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 rounded-lg transition-all cursor-pointer" title="Revoke Admin Access"><Trash2 className="w-3.5 h-3.5" /></button>)}
+                        {adm.role !== "super_admin" && adm.email_verified !== true && (
+                          <button
+                            type="button"
+                            disabled={resendingAdminEmail === adm.email}
+                            onClick={() => void handleResendAdminOtp(adm)}
+                            className="p-1.5 bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900 hover:bg-amber-50 dark:hover:bg-amber-900/40 text-amber-600 dark:text-amber-400 rounded-lg transition-all cursor-pointer disabled:opacity-50"
+                            title="Resend Verification OTP"
+                            aria-label={`Resend verification OTP to ${adm.email}`}
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleEditAdminClick(adm)}
+                          className="p-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-lg transition-all cursor-pointer"
+                          title="Edit Admin Account"
+                          aria-label={`Edit ${adm.name}`}
+                        >
+                          <Edit className="w-3.5 h-3.5" />
+                        </button>
+                        {adm.role !== "super_admin" && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAdminClick(adm.id)}
+                            className="p-1.5 bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900 hover:bg-red-50 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 rounded-lg transition-all cursor-pointer"
+                            title="Revoke Admin Access"
+                            aria-label={`Delete ${adm.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
                 </div>
               </div>
             </div>
+
+            <SmtpSettingsCard onModalChange={setSmtpModalOpen} />
+
+            {/* HIDDEN MODAL FORM — shown ONLY when Add Administrator or row Edit is clicked */}
+            {adminModalOpen && (
+              <div
+                id="admin-form-modal"
+                role="dialog"
+                aria-modal="true"
+                aria-label={isEditingAdmin ? "Edit Administrator Profile" : "Register New Administrator"}
+                onClick={resetAdminForm}
+                className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto shadow-2xl p-6 relative"
+                >
+                  <button
+                    type="button"
+                    onClick={resetAdminForm}
+                    aria-label="Close"
+                    title="Close"
+                    className="absolute top-4 right-4 p-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-500 dark:text-slate-400 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                  <h4 className="font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider text-sm mb-4 flex items-center gap-2">
+                    {isEditingAdmin ? (
+                      <Edit className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <Plus className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    )}
+                    <span>{isEditingAdmin ? "Edit Administrator Profile" : "Register New Administrator"}</span>
+                  </h4>
+                  <form onSubmit={handleSaveAdmin} className="space-y-4 text-xs">
+                    <div>
+                      <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                        Full Name
+                      </label>
+                      <input
+                        id="admin-form-name"
+                        type="text"
+                        required
+                        value={adminFormName}
+                        onChange={(e) => setAdminFormName(e.target.value)}
+                        placeholder="e.g. Marie Claire Uwineza"
+                        className="w-full px-4 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                        Corporate Email Address
+                      </label>
+                      <div className="relative">
+                        <Mail className="absolute left-3 top-3.5 w-4 h-4 text-slate-400" />
+                        <input
+                          id="admin-form-email"
+                          type="email"
+                          required
+                          value={adminFormEmail}
+                          onChange={(e) => setAdminFormEmail(e.target.value)}
+                          placeholder="admin.corporate@miadvantage.com"
+                          className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                        Administrator Role
+                      </label>
+                      <select
+                        id="admin-form-role"
+                        value={adminFormRole}
+                        onChange={(e) => setAdminFormRole(e.target.value as 'super_admin' | 'admin' | 'manager')}
+                        className="w-full px-4 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
+                      >
+                        <option value="manager">Manager (limited - no admin or branding access)</option>
+                        <option value="admin">Standard Admin</option>
+                        <option value="super_admin">Super Admin (manages other admins)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                        {isEditingAdmin ? "Change Password (Leave blank to keep current)" : "Account Password"}
+                      </label>
+                      <div className="relative">
+                        <Lock className="absolute left-3 top-3.5 w-4 h-4 text-slate-400" />
+                        <input
+                          id="admin-form-password"
+                          type="password"
+                          autoComplete="new-password"
+                          required={!isEditingAdmin}
+                          value={adminFormPassword}
+                          onChange={(e) => setAdminFormPassword(e.target.value)}
+                          placeholder={isEditingAdmin ? "••••••••" : "Password credential"}
+                          className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
+                        />
+                      </div>
+                    </div>
+                    {adminMsg && (
+                      <div className="p-3 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 rounded-xl text-center font-bold">
+                        {adminMsg}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={resetAdminForm}
+                        className="px-4 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold uppercase tracking-wider rounded-xl transition-all cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        id="admin-form-submit-btn"
+                        type="submit"
+                        className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold uppercase tracking-wider rounded-xl transition-all shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <span>{isEditingAdmin ? "Update Administrator Settings" : "Create Admin Credentials"}</span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
           </div>
         )}
         {activeTab === "admins" && currentAdminRole !== "super_admin" && (
