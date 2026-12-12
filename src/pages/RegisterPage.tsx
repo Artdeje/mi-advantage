@@ -95,12 +95,10 @@ export default function RegisterPage({ onRegistered }: { onRegistered: () => voi
             </div>
           )}
           <h2 className="text-xl font-bold text-slate-800 dark:text-slate-100">{siteName}</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Initial administrator setup</p>
         </div>
 
-        <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 p-3 text-[11px] text-slate-600 dark:text-slate-300 text-center leading-relaxed">
-          Public admin signup is restricted once the first Super Administrator exists. Need a partner account?{" "}
-          <a href="/register-shop" className="font-bold text-emerald-600 dark:text-emerald-400 hover:underline">
+        <div className="text-center">
+          <a href="/register-shop" className="inline-block text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline">
             Register Partner Shop
           </a>
         </div>

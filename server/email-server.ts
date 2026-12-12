@@ -21,11 +21,12 @@ const transporter = nodemailer.createTransport({
   host: SMTP_HOST,
   port: SMTP_PORT,
   secure: SMTP_PORT === 465,
+  family: 4,
   auth: { user: SMTP_USER, pass: SMTP_PASS },
-  connectionTimeout: 10000,
-  greetingTimeout: 10000,
+  connectionTimeout: 8000,
+  greetingTimeout: 8000,
   socketTimeout: 15000,
-});
+} as any);
 
 const limiter = createRateLimiter({ windowMs: 60_000, max: 30 });
 

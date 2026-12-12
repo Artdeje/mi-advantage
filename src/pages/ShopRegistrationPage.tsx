@@ -171,9 +171,6 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
             </div>
           )}
           <h2 className="text-xl font-bold text-slate-800 dark:text-slate-100">{siteName}</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Join {siteName} as a partner outlet and start rewarding member cards.
-          </p>
         </div>
 
         {step === "form" && (
@@ -262,8 +259,8 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
 
         {step === "verify" && (
           <form onSubmit={handleVerify} className="space-y-4 text-left" id="shop-signup-verify-form">
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 p-3 text-xs text-slate-600 dark:text-slate-300">
-              We emailed a 15-minute OTP code to <span className="font-bold text-slate-800 dark:text-slate-100">{email}</span>.
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 p-3 text-xs font-bold text-slate-800 dark:text-slate-100 text-center">
+              {email}
             </div>
             <div>
               <label className={labelCls}>Email Verification OTP</label>
@@ -305,9 +302,6 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
           <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-2xl p-5 text-center space-y-2" id="shop-signup-done-card">
             <CheckIcon className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" />
             <p className="text-sm font-bold text-emerald-800 dark:text-emerald-200">Email verified &amp; application submitted</p>
-            <p className="text-xs text-emerald-700 dark:text-emerald-300">
-              Your email is verified. We&apos;ll review your shop application and email you once it&apos;s approved so you can sign in.
-            </p>
           </div>
         )}
 

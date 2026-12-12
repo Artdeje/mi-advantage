@@ -923,9 +923,6 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
           <h2 className="text-lg sm:text-xl font-bold text-slate-800 dark:text-slate-100 tracking-tight">
             {customization?.scan_title || 'Member Scan & Loyalty Terminal'}
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {customization?.scan_subtitle || 'Scan customer membership cards in real-time to compute discount rates and record transaction logs.'}
-          </p>
         </div>
       </div>
       )}
@@ -945,9 +942,6 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
             <p className="text-sm font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
               Checking member card
             </p>
-            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-              Loading your member benefits and partner outlets…
-            </p>
           </div>
         </div>
       )}
@@ -957,7 +951,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
         <div
           id="card-validation-banner"
           role="status"
-          className={`flex items-start gap-3 rounded-2xl border p-4 ${
+          className={`flex items-center gap-3 rounded-2xl border p-4 ${
             cardOutcome.valid
               ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800'
               : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800'
@@ -985,9 +979,6 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
               }`}
             >
               {cardOutcome.message}
-            </p>
-            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-              {cardOutcome.detail}
             </p>
           </div>
         </div>
@@ -1047,9 +1038,6 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
             >
               {scanPopup.message}
             </p>
-            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
-              {scanPopup.detail}
-            </p>
             <button
               type="button"
               onClick={() => closeScanPopup(scanPopup.kind === 'valid')}
@@ -1067,11 +1055,6 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
                   : 'Continue to partners'
                 : 'Scan again'}
             </button>
-            <p className="text-[10px] font-semibold text-slate-400 mt-2 uppercase tracking-widest">
-              {scanPopup.kind === 'valid'
-                ? 'Continuing automatically…'
-                : 'This popup closes automatically…'}
-            </p>
           </div>
         </div>
       )}
@@ -1087,7 +1070,6 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">Where you get your discount</h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Show this card at any partner counter to redeem.</p>
                 </div>
               </div>
               {!shopsLoaded ? (
@@ -1095,7 +1077,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
                   <CircularLoader size="md" label="Loading partner outlets…" />
                 </div>
               ) : shops.length === 0 ? (
-                <p className="text-xs text-slate-400 py-6 text-center">No partner shops yet — check back soon.</p>
+                <p className="text-xs text-slate-400 py-6 text-center">No partner shops yet.</p>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {shops.map((s) => (
@@ -1118,10 +1100,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
                           <span className="inline-block mt-0.5 bg-emerald-600 text-white text-[10px] font-black px-2 py-0.5 rounded-full">{s.discount_percent}% OFF</span>
                         </div>
                       </div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 line-clamp-2 min-h-[2rem]">
-                        {s.description || 'Verified Mi Advantage partner.'}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                      <div className="flex flex-wrap items-center gap-1.5 mt-3">
                         {s.business_type && (
                           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-2 py-0.5 rounded-full">
                             {BUSINESS_TYPE_LABELS[s.business_type] || s.business_type}
@@ -1174,12 +1153,6 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
                   </div>
                 </div>
                 <div className="p-6 space-y-3 text-sm">
-                  <div>
-                    <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1">About this partner</p>
-                    <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                      {detailShop.description || 'A verified Mi Advantage partner. Show your member card at the counter to save instantly on every visit.'}
-                    </p>
-                  </div>
                   <div className="flex flex-wrap gap-1.5">
                     {detailShop.business_type && (
                       <span className="text-[10px] font-bold uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-2.5 py-1 rounded-full border border-slate-200 dark:border-slate-700">
@@ -1202,9 +1175,6 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
                       </p>
                     </div>
                   </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Show this member card{scannedCustomer ? ` (${scannedCustomer.qr_code})` : ''} at their counter to redeem.
-                  </p>
                 </div>
               </div>
             </div>
@@ -1253,7 +1223,6 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
                   </div>
                   <div>
                     <h4 className="font-bold text-slate-200 text-sm">Interactive Camera Scanner</h4>
-                    <p className="text-xs text-slate-400 max-w-xs mt-1">Activate your mobile/webcam to scan customer membership barcodes directly.</p>
                   </div>
                   <button
                     onClick={() => startCameraScanner(facingMode)}
@@ -1302,9 +1271,6 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
             <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest block">
               Manual Card Entry
             </span>
-            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              Enter a member card code below if camera scanning is unavailable:
-            </p>
 
             <div className="flex flex-col sm:flex-row gap-2">
               <input
@@ -1428,11 +1394,6 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
                   </span>
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">No shop selected</p>
-                    <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
-                      {isShopSession
-                        ? 'Your outlet fills automatically from your shop account once loaded.'
-                        : 'Scan the shop QR above to select this outlet.'}
-                    </p>
                   </div>
                 </div>
               )}
@@ -1571,11 +1532,6 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
                 <span className="font-mono">{pendingPinCustomer.qr_code}</span>
               </div>
               <h2 className="text-base font-bold text-slate-800 dark:text-slate-100">Customer PIN Required</h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                Ask the customer for the 4-digit PIN of card{' '}
-                <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">{pendingPinCustomer.qr_code}</span>{' '}
-                to open the discount form.
-              </p>
             </div>
             <form
               onSubmit={(e) => {
@@ -1642,9 +1598,6 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
                 <span className="font-mono">{scannedCustomer.qr_code}</span>
               </div>
               <h2 className="text-base font-bold text-slate-800 dark:text-slate-100">Enter Card PIN</h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                Enter the 4-digit PIN for <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">{scannedCustomer.qr_code}</span> to apply the discount.
-              </p>
             </div>
             <form
               onSubmit={async (e) => {

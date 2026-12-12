@@ -1744,7 +1744,6 @@ export default function ShopDashboard({
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4 shrink-0">
                   <div>
                     <h3 className="text-base font-extrabold text-slate-800 dark:text-slate-100 tracking-tight uppercase">Audit &amp; Reports Center</h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 font-semibold">Analyze, filter, sort, and print certified sales reports.</p>
                   </div>
                   <button
                     type="button"

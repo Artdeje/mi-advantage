@@ -349,9 +349,9 @@ app.get("/api/db/settings/smtp", async (req, res) => {
 app.put("/api/db/settings/smtp", async (req, res) => {
   if (!requireSuperAdminOnly(req, res)) return;
   try {
-    const { host, port, username, password, fromEmail, fromName, enabled } = req.body || {};
+    const { provider, host, port, username, password, fromEmail, fromName, webhookUrl, enabled } = req.body || {};
     const config = await saveSmtpSettings(
-      { host, port, username, password, fromEmail, fromName, enabled },
+      { provider, host, port, username, password, fromEmail, fromName, webhookUrl, enabled },
       req.session!.email,
     );
     try {
@@ -360,7 +360,7 @@ app.put("/api/db/settings/smtp", async (req, res) => {
         action: "SMTP Settings Updated",
         user_role: "Admin",
         user_email: req.session!.email,
-        details: `Updated SMTP mail configuration (${config.host}:${config.port}, user: ${config.username || "none"}).`,
+        details: `Updated email delivery (${config.provider}, ${config.provider === "smtp" ? `${config.host}:${config.port}` : config.fromEmail || config.webhookUrl || "configured"}).`,
       });
     } catch { /* best-effort */ }
     res.json({ ok: true, config });
@@ -376,19 +376,21 @@ app.put("/api/db/settings/smtp", async (req, res) => {
 app.post("/api/db/settings/smtp/test", async (req, res) => {
   if (!requireSuperAdminOnly(req, res)) return;
   try {
-    const { host, port, username, password, fromEmail, fromName, testTo } = req.body || {};
+    const { provider, host, port, username, password, fromEmail, fromName, webhookUrl, testTo } = req.body || {};
     const trimmedTo = String(testTo || "").trim();
     if (trimmedTo && !isValidEmail(trimmedTo)) {
       res.status(400).json({ error: "Invalid test recipient email address." });
       return;
     }
     const result = await verifySmtpConnection({
+      provider,
       host,
       port: port ? Number(port) : undefined,
       username,
       password,
       fromEmail,
       fromName,
+      webhookUrl,
       testTo: trimmedTo || undefined,
     });
     if (!result.ok) {
