@@ -8,7 +8,28 @@ import React from "react";
  * cyan light arcs, gold flare) so the home page and the card look like
  * one product.
  */
-export default function LandingBackground({ className = "" }: { className?: string }) {
+export default function LandingBackground({
+  className = "",
+  brand = "",
+  wordmark = "",
+  frontTitle = "",
+  frontSubtitle = "",
+}: {
+  className?: string;
+  brand?: string;
+  wordmark?: string;
+  frontTitle?: string;
+  frontSubtitle?: string;
+}) {
+  const displayWordmark = (wordmark || brand || "").trim();
+  const markWords = displayWordmark ? displayWordmark.split(/\s+/) : [];
+  const markPlain = markWords.length >= 2 ? `${markWords[0]} ` : "";
+  const markAccentWord = markWords.length >= 2 ? markWords[1] : (markWords[0] || "");
+  const markAccent = markAccentWord.slice(0, 2);
+  const markRest = markAccentWord.slice(2);
+  const headlineLine1 = `${frontTitle || ""} ${brand || ""}`.trim();
+  const headlineLine2 = (frontSubtitle || "").trim();
+  const monogram = (brand || displayWordmark || "").trim().slice(0, 2);
   const arcs = Array.from({ length: 14 }, (_, i) => i);
   return (
     <div className={`absolute inset-0 overflow-hidden ${className}`} aria-hidden="true">
@@ -97,17 +118,17 @@ export default function LandingBackground({ className = "" }: { className?: stri
           />
           <rect width="620" height="380" rx="32" fill="url(#lb-card)" stroke="#00c8f0" strokeWidth="2" opacity="0.92" />
           <text x="44" y="76" fontFamily="Arial Black, Arial, sans-serif" fontWeight="900" fontSize="30" fill="#ffffff" letterSpacing="1.5">
-            THE <tspan fill="#00c8f0">BE</tspan>YOND
+            {markPlain}<tspan fill="#00c8f0">{markAccent}</tspan>{markRest}
           </text>
           <rect x="44" y="94" width="150" height="2" fill="#e8b13a" opacity="0.85" />
           <text x="44" y="160" fontFamily="Arial Black, Arial, sans-serif" fontWeight="900" fontSize="36" fill="#00c8f0" letterSpacing="2">
-            THE BP
+            {headlineLine1}
           </text>
           <text x="44" y="204" fontFamily="Arial Black, Arial, sans-serif" fontWeight="900" fontSize="36" fill="#00c8f0" letterSpacing="2">
-            DISCOUNT CARD
+            {headlineLine2}
           </text>
           <text x="40" y="316" fontFamily="Arial Black, Arial, sans-serif" fontWeight="900" fontStyle="italic" fontSize="78" fill="#e8b13a">
-            BP
+            {monogram}
           </text>
           {/* sweeping arc + glow nodes (front-face artwork) */}
           <path d="M 470 330 C 560 250, 590 170, 560 60" stroke="url(#lb-arc-cyan)" strokeWidth="2.4" fill="none" opacity="0.75" />

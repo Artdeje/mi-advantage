@@ -83,9 +83,9 @@ export interface Customization {
   theme_color: 'green' | 'teal' | 'emerald' | 'dark-green' | 'blue';
   logo_url: string;
   // Member card branding
-  card_brand?: string; // short monogram printed on the card (e.g. "BP")
+  card_brand?: string; // short monogram printed on the card
   card_logo_url?: string; // logo artwork printed on the card face
-  card_wordmark?: string; // wordmark at the top of the card (e.g. "THE BEYOND")
+  card_wordmark?: string; // wordmark at the top of the card
   // Retired feature-strip columns, now holding the member-card copy labels.
   // See src/lib/cardLabels.ts for the key mapping.
   feature1_title?: string; // front headline prefix

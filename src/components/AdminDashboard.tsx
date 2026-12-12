@@ -113,12 +113,12 @@ const COLORS = [
   "#06b6d4",
 ];
 
-// Neutral member used by the Branding tab's live card preview.
+// Neutral fallback used by the Branding tab's live card preview when no members exist yet.
 const CARD_PREVIEW_CUSTOMER: Customer = {
   id: "card-preview",
-  name: "Preview Member",
+  name: "",
   phone: "",
-  qr_code: "CUST-001",
+  qr_code: "",
   created_at: "",
 };
 
@@ -463,7 +463,7 @@ export default function AdminDashboard({
 
   // Card branding (shared by both faces of the card)
   const cardBrand = deriveCardBrand(customization?.title, customization?.card_brand);
-  const cardWordmark = (customization?.card_wordmark || "THE BEYOND").trim();
+  const cardWordmark = (customization?.card_wordmark || customization?.title || "").trim();
   const cardLogoUrl = customization?.card_logo_url || "";
   const systemLogoUrl = customization?.logo_url || "";
   const cardLabels = resolveCardLabels(customization);
@@ -930,7 +930,7 @@ export default function AdminDashboard({
     const refereeCode = custReferee.trim().toUpperCase();
     if (refereeCode) {
       if (!/^CUST-\d{3,}$/.test(refereeCode)) {
-        setCustMsg("Referee ID must be a valid CARD ID (e.g. CUST-001).");
+        setCustMsg("Referee ID must be a valid card ID.");
         return;
       }
       const refCust = customers.find(
@@ -1683,7 +1683,7 @@ export default function AdminDashboard({
       doc.setFontSize(8);
       doc.setTextColor(150, 150, 150);
       doc.text(
-        "© Mi Advantage Rwanda • Authentic Merchant Ledger",
+        `© ${customization?.title || "Mi Advantage"} • Merchant Ledger`,
         14,
         finalY + 15,
       );
@@ -1817,7 +1817,7 @@ export default function AdminDashboard({
       doc.setFontSize(8);
       doc.setTextColor(150, 150, 150);
       doc.text(
-        "© Mi Advantage Rwanda • Official Customer Directory",
+        `© ${customization?.title || "Mi Advantage"} • Official Customer Directory`,
         14,
         finalY + 15,
       );
@@ -3328,7 +3328,7 @@ export default function AdminDashboard({
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Marie Claire Uwineza"
+                    placeholder="Full name"
                     value={custName}
                     onChange={(e) => setCustName(e.target.value)}
                     className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"
@@ -3342,7 +3342,7 @@ export default function AdminDashboard({
                   <input
                     type="tel"
                     required
-                    placeholder="e.g. +250 782 111 222"
+                    placeholder="+250 7XX XXX XXX"
                     value={custPhone}
                     onChange={(e) => setCustPhone(e.target.value)}
                     className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"
@@ -3356,7 +3356,7 @@ export default function AdminDashboard({
                   </label>
                   <input
                     type="email"
-                    placeholder="member@example.com"
+                    placeholder="Email address"
                     value={custEmail}
                     onChange={(e) => setCustEmail(e.target.value)}
                     className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"
@@ -4394,13 +4394,12 @@ export default function AdminDashboard({
                           type="text"
                           value={cardBrandInput}
                           onChange={(e) => setCardBrandInput(e.target.value.toUpperCase())}
-                          placeholder="BP"
+                          placeholder="Monogram"
                           maxLength={4}
                           className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                         <p className="text-[10px] text-slate-400 mt-1">
-                          Short prefix printed on the card, e.g. &quot;BP 010&quot;. Leave empty to
-                          derive it from the platform title.
+                          Short prefix printed on the card. Leave empty to derive it from the platform title.
                         </p>
                       </div>
                       <div>
@@ -4409,7 +4408,7 @@ export default function AdminDashboard({
                           type="text"
                           value={cardWordmarkInput}
                           onChange={(e) => setCardWordmarkInput(e.target.value)}
-                          placeholder="MY BRAND"
+                          placeholder="Wordmark"
                           className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                         <p className="text-[10px] text-slate-400 mt-1">Top-left wordmark on the card front.</p>
@@ -4421,10 +4420,10 @@ export default function AdminDashboard({
                             type="text"
                             value={cardFrontTitleInput}
                             onChange={(e) => setCardFrontTitleInput(e.target.value)}
-                            placeholder="THE"
+                            placeholder="Headline prefix"
                             className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                           />
-                          <p className="text-[10px] text-slate-400 mt-1">Printed before the monogram, e.g. &quot;THE BP&quot;.</p>
+                          <p className="text-[10px] text-slate-400 mt-1">Printed before the monogram.</p>
                         </div>
                         <div>
                           <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Headline Title</label>
@@ -4432,7 +4431,7 @@ export default function AdminDashboard({
                             type="text"
                             value={cardFrontSubtitleInput}
                             onChange={(e) => setCardFrontSubtitleInput(e.target.value)}
-                            placeholder="DISCOUNT CARD"
+                            placeholder="Card subtitle"
                             className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                           />
                           <p className="text-[10px] text-slate-400 mt-1">Second headline line and the gold caption.</p>
@@ -4542,7 +4541,7 @@ export default function AdminDashboard({
                   </p>
                   <div className="rounded-xl overflow-hidden">
                     <MemberCard
-                      customer={CARD_PREVIEW_CUSTOMER}
+                      customer={customers[0] || CARD_PREVIEW_CUSTOMER}
                       face={cardEditFace}
                       brand={cardBrandInput || cardBrand}
                       wordmark={cardWordmarkInput || cardWordmark}
@@ -4635,7 +4634,7 @@ export default function AdminDashboard({
                     type={homeBgType === "image" ? "url" : "text"}
                     value={homeBgValue}
                     onChange={(e) => setHomeBgValue(e.target.value)}
-                    placeholder={homeBgType === "image" ? "https://example.com/person-scanning-card.jpg" : "linear-gradient(135deg, #f8fafc 0%, #ecfdf5 100%)"}
+                    placeholder={homeBgType === "image" ? "https://..." : "linear-gradient(135deg, #f8fafc 0%, #ecfdf5 100%)"}
                     className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm"
                   />
                 </div>
@@ -4793,7 +4792,7 @@ export default function AdminDashboard({
                       <div>
                         <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">{loginBgType === "image" ? "Image URL" : "Value"}</label>
                         {loginBgType === "image" ? (
-                          <input type="url" value={loginBgValue} onChange={(e) => setLoginBgValue(e.target.value)} placeholder="https://example.com/bg.jpg" className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm" />
+                          <input type="url" value={loginBgValue} onChange={(e) => setLoginBgValue(e.target.value)} placeholder="https://..." className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm" />
                         ) : (
                           <input type="text" value={loginBgValue} onChange={(e) => setLoginBgValue(e.target.value)} placeholder={loginBgType === "gradient" ? "linear-gradient(...)" : "#ffffff"} className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-sm font-mono" />
                         )}
@@ -5036,7 +5035,7 @@ export default function AdminDashboard({
                         required
                         value={adminFormName}
                         onChange={(e) => setAdminFormName(e.target.value)}
-                        placeholder="e.g. Marie Claire Uwineza"
+                        placeholder="Full name"
                         className="w-full px-4 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
                       />
                     </div>
@@ -5052,7 +5051,7 @@ export default function AdminDashboard({
                           required
                           value={adminFormEmail}
                           onChange={(e) => setAdminFormEmail(e.target.value)}
-                          placeholder="admin.corporate@miadvantage.com"
+                          placeholder="Email address"
                           className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
                         />
                       </div>

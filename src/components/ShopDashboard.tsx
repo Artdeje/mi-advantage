@@ -656,7 +656,7 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
       if (scanSessionIdRef.current !== mySessionId) return;
       if (!startedWith) {
         console.error('Shop scanner error: no camera feed available');
-        setScannerError('No camera feed available on this device. Please utilize the scan simulator below!');
+        setScannerError('No camera feed available on this device. Enter the member card code below.');
         setIsCameraActive(false);
         return;
       }
@@ -1400,7 +1400,7 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
                         type="text"
                         readOnly
                         required
-                        placeholder="Scan a card — e.g. CUST-1001"
+                        placeholder="Scan a member card"
                         value={scannedCustomer ? scannedCustomer.qr_code : ''}
                         className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 placeholder-slate-400 rounded-xl text-sm font-semibold font-mono"
                       />
@@ -2128,7 +2128,7 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
             <div className="mt-3 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 rounded-xl p-3 flex items-start gap-2.5 text-left text-xs text-amber-800 dark:text-amber-300 relative z-10">
               <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
               <div>
-                <p className="font-bold text-amber-900 dark:text-amber-200 uppercase tracking-wider">Sandboxed Camera Warning</p>
+                <p className="font-bold text-amber-900 dark:text-amber-200 uppercase tracking-wider">Camera Unavailable</p>
                 <p className="mt-0.5 text-amber-700 dark:text-amber-300 leading-relaxed text-[11px]">{scannerError}</p>
               </div>
             </div>
@@ -2148,16 +2148,16 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
           <div className="border-t border-dashed border-slate-200 dark:border-slate-800 mt-5 pt-5">
             <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2 flex items-center gap-2">
               <UserCheck className="w-3.5 h-3.5" />
-              <span>Simulated Customer QR Scan (Sandbox Mode)</span>
+              <span>Manual Card Lookup</span>
             </h4>
             <p className="text-xs text-slate-500 dark:text-slate-400 mb-3 leading-relaxed">
-              Type any member card code below to simulate a card swipe/scanner action:
+              Enter a member card code if camera scanning is unavailable:
             </p>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
                 id="shop-simulator-scan-input"
-                placeholder="e.g. CUST-####"
+                placeholder="Enter card ID"
                 className="flex-1 px-4 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -2179,7 +2179,7 @@ export default function ShopDashboard({ shopUser, onLogout }: { shopUser: { id: 
                 }}
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap"
               >
-                Simulate
+                Lookup
               </button>
             </div>
           </div>

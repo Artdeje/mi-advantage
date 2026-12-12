@@ -1391,7 +1391,7 @@ export function registerReferralRoutes(app: Express) {
         return;
       }
       const phone = normalizeRwandaMsisdn(req.body?.phone);
-      if (phone.length < 11) { res.status(400).json({ error: "Enter a valid Rwandan mobile number (e.g. 0788 123 456)." }); return; }
+      if (phone.length < 11) { res.status(400).json({ error: "Enter a valid Rwandan mobile number." }); return; }
       const p = await predictProvider(phone);
       if (p.country !== "RWA") { res.status(400).json({ error: "Only Rwandan (RWF) mobile-money numbers are supported." }); return; }
       res.json({ phone: p.phoneNumber, provider: p.provider });

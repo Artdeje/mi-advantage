@@ -211,7 +211,7 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
               <label className={labelCls}>Email Address</label>
               <div className="relative">
                 <MailIcon className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400" />
-                <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="shop@example.com" className={`${inputCls} pl-11`} />
+                <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Business email address" className={`${inputCls} pl-11`} />
               </div>
             </div>
 
@@ -273,7 +273,7 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
                 required
                 value={verifyCode}
                 onChange={(e) => setVerifyCode(e.target.value)}
-                placeholder="MA-123456 or 123456"
+                placeholder="Enter verification code"
                 className={`${inputCls} font-mono tracking-wider`}
               />
             </div>

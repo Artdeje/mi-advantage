@@ -8,6 +8,7 @@ import {
 } from "./AdminIcons";
 import ThemeToggle from "./ThemeToggle";
 import { deriveCardBrand } from "./MemberCard";
+import { resolveCardLabels } from "../lib/cardLabels";
 import LandingBackground from "./LandingBackground";
 import PartnerCarousel from "./PartnerCarousel";
 
@@ -73,7 +74,14 @@ export default function WelcomePage() {
       style={pageBackground}
     >
       {/* Built-in card-themed artwork — nothing is layered on top of it */}
-      {useDefaultArtwork && <LandingBackground />}
+      {useDefaultArtwork && (
+        <LandingBackground
+          brand={deriveCardBrand(cust?.title, cust?.card_brand)}
+          wordmark={(cust?.card_wordmark || cust?.title || "").trim()}
+          frontTitle={resolveCardLabels(cust).frontTitle}
+          frontSubtitle={resolveCardLabels(cust).frontSubtitle}
+        />
+      )}
 
       {/* Uploaded artwork is applied via the wrapper's background-image */}
 

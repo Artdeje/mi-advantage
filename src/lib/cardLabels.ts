@@ -51,7 +51,7 @@ const LABEL_COLUMNS: Record<keyof CardLabels, keyof Customization> = {
  */
 const LEGACY_FEATURE_DEFAULTS = new Set([
   "Partner Outlets",
-  "Approved merchants across Kigali offer exclusive member discounts.",
+  "Approved merchants offer exclusive member discounts.",
   "Instant Savings",
   "Discounts are computed in real-time at the checkout terminal.",
   "Member Cards",

@@ -277,8 +277,8 @@ INSERT IGNORE INTO customization (id, theme_color, title, subtitle, home_h1, hom
 VALUES (
     'global-config', 'green',
     'Mi Advantage QR Card Scan & Shop',
-    'Kigali Premium Privilege',
+    'Premium Member Privilege',
     'Instant Merchant Discounts',
     'QR Member Advantage System',
-    'Scan your digital member card at any registered partner outlet in Kigali to instantly redeem high-value discount privileges.'
+    'Scan your digital member card at any registered partner outlet to instantly redeem discount privileges.'
 );

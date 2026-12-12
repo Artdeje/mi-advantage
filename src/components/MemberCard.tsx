@@ -38,7 +38,7 @@ export function deriveCardBrand(title?: string, cardBrand?: string): string {
     .split(/\s+/)
     .filter(Boolean);
   if (!words.length) return "MA";
-  // "BP-Discount Card" -> "BP" (the first word is already an abbreviation)
+  // Short first-word abbreviations become the 2-letter monogram prefix
   if (words[0].length >= 2 && words[0].length <= 4) return words[0].slice(0, 2).toUpperCase();
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
   return (words[0][0] + words[1][0]).toUpperCase();
@@ -206,7 +206,7 @@ export function buildCardFrontSvg(opts: {
   expiry: string;
   labels?: Partial<CardLabels>;
 }): string {
-  const mark = splitWordmark(opts.wordmark || "THE BEYOND");
+  const mark = splitWordmark(opts.wordmark || opts.brand || "");
   const copy = cardCopy(opts.labels);
   const arcs = Array.from({ length: 9 }, (_, i) => {
     const isGold = i === 3 || i === 4;
@@ -327,7 +327,7 @@ ${SVG_DEFS}
 
 /**
  * Splits the wordmark so the two leading letters of the second word can be
- * highlighted in cyan — "THE BEYOND" -> "THE **BE**YOND".
+ * highlighted in cyan — "MI ADVANTAGE" -> "MI **AD**VANTAGE".
  */
 export function splitWordmark(wordmark: string): { plain: string; accent: string; rest: string } {
   const parts = wordmark.trim().split(/\s+/);
@@ -487,7 +487,7 @@ export function MemberCard({
   const number = deriveCardNumber(customer.qr_code);
   const expiry = formatCardExpiry(customer.valid_until);
   const qr = cardQrImageUrl(customer.qr_code, 480);
-  const mark = splitWordmark(wordmark || "THE BEYOND");
+  const mark = splitWordmark(wordmark || brand || "");
   const monogram = brand.split("").slice(0, 2);
   const copy = cardCopy(labels);
 

@@ -539,7 +539,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
         if (scanSessionIdRef.current !== mySessionId) return;
         console.error('QR camera start failure:', err);
         setScannerError(
-          'Webcam access blocked or unavailable in this window. Use the high-fidelity sandbox buttons below to scan registered members!'
+          'Webcam access blocked or unavailable in this window. Enter your member card code below to continue.'
         );
         setIsCameraScannerActive(false);
       }
@@ -855,7 +855,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
       if (error) {
         alert(error);
       } else if (sale) {
-        setTxSuccess(`Transaction recorded successfully! Simulated discount applied for ${scannedCustomer.name}.`);
+        setTxSuccess(`Transaction recorded successfully! Discount applied for ${scannedCustomer.name}.`);
 
         // Reset scanner variables
         setScannedCustomer(null);
@@ -1293,20 +1293,20 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
             </div>
           </div>
 
-          {/* SIMULATOR QUICK ACTIONS BLOCK */}
+          {/* MANUAL CARD ENTRY */}
           <div className="border-t border-dashed border-slate-100 dark:border-slate-800 pt-5 space-y-3">
             <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest block">
-              ⚡ Live Scan Simulator (Sandbox Mode)
+              Manual Card Entry
             </span>
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              If camera access is blocked in this sandbox browser preview, simulate a card barcode scan by typing the member card code below (e.g. <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/50 px-1 py-0.5 rounded">CUST-####</span>):
+              Enter a member card code below if camera scanning is unavailable:
             </p>
 
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
                 id="simulator-scan-code-input"
-                placeholder="Type member token e.g. CUST-####"
+                placeholder="Enter card ID"
                 className="flex-1 px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -1328,7 +1328,7 @@ export default function CustomerPortal({ onNewSale }: { onNewSale?: () => void }
                 }}
                 className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap"
               >
-                Simulate Scan
+                Lookup Card
               </button>
             </div>
           </div>

@@ -199,7 +199,7 @@ export default function LoginPage({ onLoginSuccess }: { onLoginSuccess: (role: "
                 required
                 value={otpCode}
                 onChange={(e) => setOtpCode(e.target.value)}
-                placeholder="e.g. MA-123456"
+                placeholder="Enter verification code"
                 className="w-full px-4 py-2.5 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono tracking-wider"
               />
             </div>
@@ -250,7 +250,7 @@ export default function LoginPage({ onLoginSuccess }: { onLoginSuccess: (role: "
             <form onSubmit={handleVerifyReset} className="space-y-4 text-left">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">Recovery Code</label>
-                <input type="text" required value={recoveryCode} onChange={(e) => setRecoveryCode(e.target.value)} placeholder="e.g. MA-123456" className="w-full px-4 py-2.5 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 font-mono tracking-wider" />
+                <input type="text" required value={recoveryCode} onChange={(e) => setRecoveryCode(e.target.value)} placeholder="Enter recovery code" className="w-full px-4 py-2.5 border border-slate-200 dark:border-slate-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 font-mono tracking-wider" />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">New Password</label>

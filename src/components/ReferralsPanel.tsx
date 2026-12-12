@@ -694,7 +694,7 @@ export default function ReferralsPanel({
         <span className="truncate">{title}</span>
       </span>
       <span className="text-base sm:text-xl xl:text-2xl font-bold block mt-1 text-slate-800 dark:text-slate-100 break-words leading-tight">{value}</span>
-      <span className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5 break-words">{sub}</span>
+      {sub ? <span className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5 break-words">{sub}</span> : null}
     </div>
   );
 
@@ -733,15 +733,11 @@ export default function ReferralsPanel({
                   />
                   {!pawapay.configured
                     ? pawapay.enabled === false && pawapay.hasSavedToken
-                      ? "PawaPay payouts paused — manual payouts only"
-                      : "PawaPay not connected — manual payouts only"
-                    : !payoutsReady
-                      ? `PawaPay ${pawapay.env.toUpperCase()} · ${pawapay.depositsReady ? "Deposits active — Payouts not enabled yet" : "Payouts not enabled on account"}`
-                      : pawapay.env === "live"
-                        ? "PawaPay LIVE"
-                        : "PawaPay SANDBOX (test money)"}
+                      ? "PawaPay PAUSED"
+                      : "PawaPay OFF"
+                    : `PawaPay ${pawapay.env.toUpperCase()}`}
                   {pawapay.configured && pawapay.balances.some((b) => b.currency === "RWF") &&
-                    ` · Wallet ${pawapay.balances
+                    ` · ${pawapay.balances
                       .filter((b) => b.currency === "RWF")
                       .map((b) => Number(b.balance).toLocaleString() + " RWF")
                       .join(", ")}`}
@@ -863,42 +859,42 @@ export default function ReferralsPanel({
           {statCard(
             "People Referred",
             String(t.referred),
-            `${t.referrers} active referrer${t.referrers === 1 ? "" : "s"} (${rangeLabel})`,
+            "",
             "bg-emerald-50/50 border-emerald-100 dark:bg-emerald-950/40 dark:border-emerald-900",
             Users,
           )}
           {statCard(
             "Paid Referrals",
             String(t.qualified),
-            `${t.conversion_rate}% paid conversion`,
+            "",
             "bg-teal-50/50 border-teal-100 dark:bg-teal-950/40 dark:border-teal-900",
             TrendingUp,
           )}
           {statCard(
             "Waiting Payment",
             String(t.waiting),
-            "unpaid — no credit yet",
+            "",
             "bg-slate-50 border-slate-200 dark:bg-slate-900 dark:border-slate-800",
             Clock,
           )}
           {statCard(
             "Credits Earned",
             rwf(t.earned_rwf),
-            `${t.earned_credits} credit${t.earned_credits === 1 ? "" : "s"} earned`,
+            "",
             "bg-indigo-50/50 border-indigo-100 dark:bg-indigo-950/40 dark:border-indigo-900",
             BadgeCheck,
           )}
           {statCard(
             "Payouts Made",
             rwf(t.paid_rwf),
-            `${t.payouts_count} payout${t.payouts_count === 1 ? "" : "s"} (${t.paid_credits} cr)`,
+            "",
             "bg-blue-50/50 border-blue-100 dark:bg-blue-950/40 dark:border-blue-900",
             CheckCircle2,
           )}
           {statCard(
             "Unpaid Balance",
             rwf(t.balance_rwf),
-            `${t.balance_credits} cr currently owed`,
+            "",
             "bg-amber-50/60 border-amber-100 dark:bg-amber-950/40 dark:border-amber-900",
             Wallet,
           )}
@@ -936,13 +932,8 @@ export default function ReferralsPanel({
               >
                 Save Rate
               </button>
-              <span className="text-slate-400 col-span-2 sm:col-span-1">Applies to future rewards only.</span>
             </div>
-          ) : (
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              Manager view: you can monitor referral metrics, filter by date, confirm 1st payments, and record payouts.
-            </div>
-          )}
+          ) : null}
 
           <div className="relative w-full sm:w-64">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1069,12 +1060,8 @@ export default function ReferralsPanel({
       {/* VIEW 1: REFERRERS & PAYOUTS */}
       {subTab === "referrers" &&
         (filteredReferrers.length === 0 ? (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center text-slate-400 text-sm">
-            {isFiltered
-              ? `No referral activity between ${data.filter.from || "start"} and ${data.filter.to || "today"}.`
-              : data.referrers.length === 0
-                ? "No referrals yet. When a member registers with a referrer Card ID, they will appear here."
-                : "No referrers match your search."}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center text-slate-400 text-sm font-semibold">
+            {data.referrers.length === 0 ? "0 Referrers" : "0 Matches"}
           </div>
         ) : (
           <div className="space-y-3">
@@ -1095,14 +1082,14 @@ export default function ReferralsPanel({
                           {l.code}
                         </span>
                         <span className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                          {l.name || "Unregistered referrer card"}
+                          {l.name || "—"}
                         </span>
                         {l.phone && <span className="text-xs text-slate-400">{l.phone}</span>}
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                         {isFiltered ? (
                           <>
-                            In range: <b>{l.period_referred}</b> referred • <b>{l.period_qualified}</b> paid (
+                            <b>{l.period_referred}</b> referred • <b>{l.period_qualified}</b> paid (
                             {rwf(l.period_earned_rwf)}) • <b>{rwf(l.period_paid_rwf)}</b> paid out
                           </>
                         ) : (
@@ -1119,7 +1106,7 @@ export default function ReferralsPanel({
                           {rwf(l.balance_rwf)}
                         </div>
                         <div className="text-[11px] text-slate-500">
-                          {l.balance_credits} credit{l.balance_credits === 1 ? "" : "s"} available to pay
+                          {l.balance_credits} cr
                         </div>
                       </div>
                       <button
@@ -1146,7 +1133,7 @@ export default function ReferralsPanel({
                           Referred Members {isFiltered ? `(${rangeLabel})` : ""} — {l.referred.length}
                         </div>
                         {l.referred.length === 0 ? (
-                          <div className="text-slate-400">No referred members in this date range.</div>
+                          <div className="text-slate-400">0 referred members</div>
                         ) : (
                           <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
                             {l.referred.map((r) => (
@@ -1213,7 +1200,7 @@ export default function ReferralsPanel({
                           Payout History {isFiltered ? `(${rangeLabel})` : ""} — {l.payouts.length}
                         </div>
                         {l.payouts.length === 0 ? (
-                          <div className="text-slate-400">No payouts recorded in this date range.</div>
+                          <div className="text-slate-400">0 payouts</div>
                         ) : (
                           <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
                             {l.payouts.map((p) => (
@@ -1265,8 +1252,8 @@ export default function ReferralsPanel({
       {subTab === "activity" && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
           {filteredReferralsMade.length === 0 ? (
-            <div className="p-10 text-center text-slate-400 text-sm">
-              No referrals found for {rangeLabel}.
+            <div className="p-10 text-center text-slate-400 text-sm font-semibold">
+              0 referrals
             </div>
           ) : (
             <>
@@ -1409,8 +1396,8 @@ export default function ReferralsPanel({
       {subTab === "payouts" && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
           {filteredPayouts.length === 0 ? (
-            <div className="p-10 text-center text-slate-400 text-sm">
-              No payouts recorded for {rangeLabel}.
+            <div className="p-10 text-center text-slate-400 text-sm font-semibold">
+              0 payouts
             </div>
           ) : (
             <>
@@ -1543,13 +1530,13 @@ export default function ReferralsPanel({
                 <h4 className="text-base font-bold text-slate-800 dark:text-slate-100">
                   {payoutMethod === "pawapay" ? "Send Referral Payout" : "Record Referral Payout"}
                 </h4>
-                <p className="text-xs text-slate-500 mt-0.5 break-words">
+                <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-1.5 font-semibold">
                   <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
                     {payoutTarget.code}
-                  </span>{" "}
-                  — {payoutTarget.name}
-                  {payoutTarget.phone ? ` (${payoutTarget.phone})` : ""}
-                </p>
+                  </span>
+                  <span>{payoutTarget.name}</span>
+                  {payoutTarget.phone ? <span>{payoutTarget.phone}</span> : null}
+                </div>
               </div>
               <button
                 type="button"
@@ -1606,15 +1593,15 @@ export default function ReferralsPanel({
             </div>
 
             {!payoutsReady && (
-              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300 bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-lg px-3 py-2">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300 bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-lg px-3 py-2 font-semibold">
                 <span>
                   {pawapay?.configured
                     ? pawapay.error
                       ? pawapay.error
-                      : `Rwanda Payouts aren't activated on your PawaPay ${pawapay.env.toUpperCase()} account yet (record a manual payout for now).`
+                      : `PawaPay ${pawapay.env.toUpperCase()} — Payouts Unavailable`
                     : pawapay?.enabled === false && pawapay?.hasSavedToken
-                      ? "PawaPay payouts are paused."
-                      : "Add your PawaPay API token to pay directly to MoMo/Airtel."}
+                      ? "PawaPay Paused"
+                      : "PawaPay Off"}
                 </span>
                 {canEditSettings && onOpenPaymentSettings && (
                   <button
@@ -1649,9 +1636,7 @@ export default function ReferralsPanel({
                       : "bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300"
                   }`}
                 >
-                  {pawapay?.env === "live"
-                    ? "LIVE mode — this sends real money from your PawaPay wallet to the referrer's mobile-money account."
-                    : "Sandbox mode — test payout only, no real money moves."}
+                  {pawapay?.env === "live" ? "LIVE Mode" : "Sandbox Mode"}
                 </div>
 
                 <label className="block font-bold text-slate-600 dark:text-slate-300">
@@ -1670,7 +1655,7 @@ export default function ReferralsPanel({
                       onBlur={() => {
                         if (payoutPhone.trim() && !payoutVerified) void verifyPayoutNumber();
                       }}
-                      placeholder="e.g. 0788 123 456"
+                      placeholder="+250 7XX XXX XXX"
                       className="min-w-0 flex-1 px-3 py-2 border border-slate-300 dark:border-slate-700 dark:bg-slate-950 rounded-lg text-sm font-normal"
                     />
                     <button
@@ -1717,9 +1702,6 @@ export default function ReferralsPanel({
                     className="block mt-1 w-full px-3 py-2 border border-slate-300 dark:border-slate-700 dark:bg-slate-950 rounded-lg text-sm font-normal"
                   />
                 </label>
-                <p className="text-[10px] text-slate-400">
-                  The credits are reserved immediately. If the payout fails, they are returned to the referrer&apos;s balance automatically.
-                </p>
               </div>
             ) : (
               <div className="space-y-3 text-xs">
@@ -1824,27 +1806,22 @@ export function ReferralMetricsStrip({ onOpenReferrals }: { onOpenReferrals: () 
         <div className="rounded-xl bg-emerald-50/50 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-900 p-3">
           <span className="text-[10px] uppercase font-bold text-slate-500 block">All People Referred</span>
           <span className="text-lg font-bold text-slate-800 dark:text-slate-100">{t.referred}</span>
-          <span className="block text-[10px] text-slate-500">{t.referrers} active referrers</span>
         </div>
         <div className="rounded-xl bg-teal-50/50 dark:bg-teal-950/40 border border-teal-100 dark:border-teal-900 p-3">
           <span className="text-[10px] uppercase font-bold text-slate-500 block">Paid Referrals</span>
           <span className="text-lg font-bold text-slate-800 dark:text-slate-100">{t.qualified}</span>
-          <span className="block text-[10px] text-slate-500">{t.conversion_rate}% conversion • {t.waiting} waiting</span>
         </div>
         <div className="rounded-xl bg-indigo-50/50 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900 p-3">
           <span className="text-[10px] uppercase font-bold text-slate-500 block">Credits Earned</span>
           <span className="text-lg font-bold text-slate-800 dark:text-slate-100">{rwf(t.earned_rwf)}</span>
-          <span className="block text-[10px] text-slate-500">{t.earned_credits} total credits</span>
         </div>
         <div className="rounded-xl bg-blue-50/50 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900 p-3">
           <span className="text-[10px] uppercase font-bold text-slate-500 block">Payouts Made</span>
           <span className="text-lg font-bold text-slate-800 dark:text-slate-100">{rwf(t.paid_rwf)}</span>
-          <span className="block text-[10px] text-slate-500">{t.payouts_count} payout(s)</span>
         </div>
         <div className="rounded-xl bg-amber-50/60 dark:bg-amber-950/40 border border-amber-100 dark:border-amber-900 p-3">
           <span className="text-[10px] uppercase font-bold text-slate-500 block">Unpaid Balance</span>
           <span className="text-lg font-bold text-amber-700 dark:text-amber-300">{rwf(t.balance_rwf)}</span>
-          <span className="block text-[10px] text-slate-500">{t.balance_credits} credits owed</span>
         </div>
       </div>
     </div>

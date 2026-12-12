@@ -754,7 +754,7 @@ export function registerDepositRoutes(app: Express) {
       // Validate optional referrer card code (format, existence, no self-referral).
       if (cleanReferee) {
         if (!/^CUST-\d{3,}$/.test(cleanReferee)) {
-          res.status(400).json({ error: "Referee ID must be a valid CARD ID (e.g. CUST-001)." });
+          res.status(400).json({ error: "Referee ID must be a valid card ID." });
           return;
         }
         const [refRows]: any = await poolQuery(
