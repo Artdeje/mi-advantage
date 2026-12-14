@@ -6,13 +6,13 @@ import { readImageAsDataUrl } from '../lib/imageUtil';
 import { Shop, Sale, Customer, Product, Customization } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
 import type { Html5Qrcode } from 'html5-qrcode';
-import ShopCounterQr from './ShopCounterQr';
+import ShopCounterQr, { downloadShopQrSvg, printShopQrSvg } from './ShopCounterQr';
 import {
   Store, Camera, RefreshCw, ShoppingBag, CheckCircle2, AlertTriangle,
   User, Users, DollarSign, Tag, TrendingUp, History, Upload, UserCheck,
   Search, Filter, ArrowUpDown, FileText, Printer, LayoutDashboard, Settings, BarChart3,
   Mail, Lock, Eye, EyeOff, ImageIcon, XCircle, Menu, QrCode,
-  Edit, LogOut, X, ChevronRight, Plus,
+  Edit, LogOut, X, ChevronRight, Plus, Download,
 } from './AdminIcons';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
 import ThemeToggle from './ThemeToggle';
@@ -1380,22 +1380,37 @@ export default function ShopDashboard({
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 mb-6">
                 <div className="lg:col-span-1">
                   {/* MY COUNTER QR — staff scans it to sign into this account */}
-                  <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 rounded-2xl p-4 mb-5">
+                  <div className="bg-white dark:bg-slate-900 border border-cyan-200/80 dark:border-cyan-900/70 rounded-2xl p-5 mb-5 space-y-3.5">
                     {shopDetails?.qr_code ? (
                       <>
-                        <div className="flex items-center gap-2 mb-3">
-                          <p className="text-[10px] font-black uppercase tracking-widest text-emerald-700 dark:text-emerald-300">My counter QR • active</p>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[10px] font-black uppercase tracking-widest text-cyan-700 dark:text-cyan-300">My counter QR • active</p>
                           <span className="font-mono font-black text-[10px] text-slate-800 dark:text-slate-100 tracking-widest">{shopDetails.qr_code}</span>
                         </div>
                         <ShopCounterQr
                           shop={shopDetails}
                           qrValue={buildShopUrl(shopDetails)}
-                          systemTitle={customization?.title || 'Mi Advantage'}
-                          className="w-40 max-w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 mx-auto [&>div]:w-full [&_svg]:w-full [&_svg]:h-auto"
+                          systemTitle={customization?.card_wordmark || customization?.title || 'Mi Advantage'}
+                          className="w-48 max-w-full rounded-[18px] overflow-hidden mx-auto shadow-md [&>div]:w-full [&_svg]:w-full [&_svg]:h-auto"
                         />
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-2.5">
-                          Print and display at your counter. Staff scan it, enter the company password, and land in this account&apos;s scanner.
-                        </p>
+                        <div className="flex gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => downloadShopQrSvg(shopDetails, buildShopUrl(shopDetails), customization?.card_wordmark || customization?.title || 'Mi Advantage')}
+                            className="flex-1 py-2 bg-cyan-600 hover:bg-cyan-700 text-white rounded-xl text-[11px] font-bold uppercase tracking-wider cursor-pointer flex items-center justify-center gap-1.5"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>SVG</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => printShopQrSvg(shopDetails, buildShopUrl(shopDetails), customization?.card_wordmark || customization?.title || 'Mi Advantage')}
+                            className="flex-1 py-2 bg-slate-800 dark:bg-slate-100 hover:bg-slate-700 dark:hover:bg-white text-white dark:text-slate-900 rounded-xl text-[11px] font-bold uppercase tracking-wider cursor-pointer flex items-center justify-center gap-1.5"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>Print</span>
+                          </button>
+                        </div>
                       </>
                     ) : (
                       <div className="flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 rounded-xl p-3 w-full">

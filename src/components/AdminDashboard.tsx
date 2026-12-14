@@ -5385,7 +5385,7 @@ export default function AdminDashboard({
         {qrModalShop && (
           <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
             <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full max-h-[90vh] overflow-y-auto shadow-2xl p-6 space-y-4 text-center">
-              <div className="w-12 h-12 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900 flex items-center justify-center mx-auto">
+              <div className="w-12 h-12 rounded-xl bg-cyan-50 dark:bg-cyan-950/50 text-cyan-600 dark:text-cyan-400 border border-cyan-100 dark:border-cyan-900 flex items-center justify-center mx-auto">
                 <QrCode className="w-6 h-6" />
               </div>
               <div>
@@ -5394,10 +5394,10 @@ export default function AdminDashboard({
               <ShopCounterQr
                 shop={qrModalShop}
                 qrValue={buildShopUrl(qrModalShop)}
-                systemTitle={customization?.title || "Mi Advantage"}
-                className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 mx-auto [&_svg]:w-full [&_svg]:h-auto"
+                systemTitle={customization?.card_wordmark || customization?.title || "Mi Advantage"}
+                className="rounded-[22px] overflow-hidden mx-auto max-w-[290px] shadow-lg [&_svg]:w-full [&_svg]:h-auto"
               />
-              <div className="font-mono font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-100 dark:border-emerald-900 rounded-xl px-3 py-2 text-sm tracking-widest">
+              <div className="font-mono font-bold text-cyan-700 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950/50 border border-cyan-200/80 dark:border-cyan-900 rounded-xl px-3 py-2 text-sm tracking-widest">
                 {qrModalShop.qr_code || qrModalShop.id}
               </div>
               <QRCodeCanvas
@@ -5408,16 +5408,16 @@ export default function AdminDashboard({
                 includeMargin
                 className="hidden"
               />
-              <div className="flex gap-2">
+              <div className="flex gap-2.5 pt-1">
                 <button
-                  onClick={() => downloadShopQrSvg(qrModalShop, buildShopUrl(qrModalShop), customization?.title || "Mi Advantage")}
-                  className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer flex items-center justify-center gap-1.5"
+                  onClick={() => downloadShopQrSvg(qrModalShop, buildShopUrl(qrModalShop), customization?.card_wordmark || customization?.title || "Mi Advantage")}
+                  className="flex-1 py-2.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer flex items-center justify-center gap-1.5"
                 >
                   <Download className="w-4 h-4" />
                   <span>Standee SVG</span>
                 </button>
                 <button
-                  onClick={() => printShopQrSvg(qrModalShop, buildShopUrl(qrModalShop), customization?.title || "Mi Advantage")}
+                  onClick={() => printShopQrSvg(qrModalShop, buildShopUrl(qrModalShop), customization?.card_wordmark || customization?.title || "Mi Advantage")}
                   className="flex-1 py-2.5 bg-slate-800 dark:bg-slate-100 hover:bg-slate-700 dark:hover:bg-white text-white dark:text-slate-900 rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer flex items-center justify-center gap-1.5"
                 >
                   <Printer className="w-4 h-4" />
@@ -5433,7 +5433,7 @@ export default function AdminDashboard({
               </button>
               <button
                 onClick={() => { setQrModalShop(null); }}
-                className="text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 text-xs font-semibold cursor-pointer"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 text-xs font-semibold cursor-pointer pt-1"
               >
                 Close
               </button>
