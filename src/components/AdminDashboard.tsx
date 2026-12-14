@@ -11,6 +11,7 @@ import {
   DISCOUNT_SCOPE_LABELS,
 } from "../lib/supabase";
 import { getSupabase } from "../lib/supabaseClient";
+import { safeDocumentHref } from "../lib/escapeHtml";
 import { Shop, Customer, Sale, AuditLog, Customization, Admin, LocationItem } from "../types";
 import { RWANDA_CITIES, RWANDA_PROVINCES, findRwandaProvince } from "../lib/rwandaCities";
 import {
@@ -454,10 +455,50 @@ export default function AdminDashboard({
   const [loginSubtext, setLoginSubtext] = useState("");
   const [signupHeading, setSignupHeading] = useState("");
   const [signupSubtext, setSignupSubtext] = useState("");
-  const [selectedCustomers, setSelectedCustomers] = useState<Set<string>>(new Set());
   const [footerText, setFooterText] = useState("");
   const [footerSubtext, setFooterSubtext] = useState("");
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
+  const [pdfPreviewFilename, setPdfPreviewFilename] = useState<string>("mi-advantage-report.pdf");
+  const [pdfPreviewTitle, setPdfPreviewTitle] = useState<string>("PDF Preview");
+  const pdfBlobUrlRef = useRef<string | null>(null);
+
+  const closePdfPreview = () => {
+    if (pdfBlobUrlRef.current) {
+      URL.revokeObjectURL(pdfBlobUrlRef.current);
+      pdfBlobUrlRef.current = null;
+    }
+    setPdfPreviewUrl(null);
+  };
+
+  const openPdfPreview = (blob: Blob, filename: string, title: string) => {
+    if (pdfBlobUrlRef.current) {
+      URL.revokeObjectURL(pdfBlobUrlRef.current);
+      pdfBlobUrlRef.current = null;
+    }
+    const url = URL.createObjectURL(blob);
+    pdfBlobUrlRef.current = url;
+    setPdfPreviewFilename(filename);
+    setPdfPreviewTitle(title);
+    setPdfPreviewUrl(url);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (pdfBlobUrlRef.current) {
+        URL.revokeObjectURL(pdfBlobUrlRef.current);
+        pdfBlobUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!pdfPreviewUrl) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closePdfPreview();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pdfPreviewUrl]);
   const [brandingMsg, setBrandingMsg] = useState("");
   // Full branding colors & typography
   const [primaryColor, setPrimaryColor] = useState("#059669");
@@ -1880,8 +1921,11 @@ export default function AdminDashboard({
 
       // Generate PDF blob for preview
       const pdfBlob = doc.output("blob");
-      const url = URL.createObjectURL(pdfBlob);
-      setPdfPreviewUrl(url);
+      openPdfPreview(
+        pdfBlob,
+        `mi-advantage-sales-report-${filterPeriod}.pdf`,
+        "Sales Report PDF Preview",
+      );
     } catch (err) {
       console.error(err);
       alert("Error generating PDF file.");
@@ -1889,13 +1933,13 @@ export default function AdminDashboard({
   };
 
   const handleConfirmDownload = () => {
-    if (pdfPreviewUrl) {
-      const link = document.createElement("a");
-      link.href = pdfPreviewUrl;
-      link.download = `mi-advantage-sales-report-${filterPeriod}.pdf`;
-      link.click();
-    }
-    setPdfPreviewUrl(null);
+    if (!pdfPreviewUrl) return;
+    const link = document.createElement("a");
+    link.href = pdfPreviewUrl;
+    link.download = pdfPreviewFilename || "mi-advantage-report.pdf";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   };
 
   // --- CUSTOMER FILTER, SORT & PDF EXPORT LOGIC ---
@@ -1979,13 +2023,13 @@ export default function AdminDashboard({
         idx + 1,
         c.qr_code, // CUST
         c.name, // Full name
-        c.email, // email
+        c.email || "—", // email
         c.phone, // telephone
         c.valid_until || "NEVER EXPIRES",
       ]);
 
       autoTable(doc, {
-        startY: 76,
+        startY: 74,
         head: [
           [
             "#",
@@ -2012,71 +2056,17 @@ export default function AdminDashboard({
         finalY + 15,
       );
 
-      // Trigger download
-      doc.save(`mi-advantage-customer-directory.pdf`);
+      // Open preview modal so user can review and download whenever ready
+      const pdfBlob = doc.output("blob");
+      openPdfPreview(
+        pdfBlob,
+        "mi-advantage-customer-directory.pdf",
+        "Member Card Directory PDF Preview",
+      );
     } catch (err) {
       console.error(err);
       alert("Error generating Customer Directory PDF file.");
     }
-  };
-
-  // Bulk customer actions (super admin only)
-  const handleSelectCustomer = (id: string) => {
-    setSelectedCustomers((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const handleSelectAllCustomers = () => {
-    const filtered = getFilteredCustomers();
-    if (selectedCustomers.size === filtered.length) {
-      setSelectedCustomers(new Set());
-    } else {
-      setSelectedCustomers(new Set(filtered.map((c) => c.id)));
-    }
-  };
-
-  const handleBulkActivate = async () => {
-    if (selectedCustomers.size === 0) return;
-    const newDate = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000)
-      .toISOString()
-      .split("T")[0];
-    for (const id of selectedCustomers) {
-      await db.updateCustomer(id, {
-        valid_until: newDate,
-        card_status: "active",
-      });
-    }
-    setSelectedCustomers(new Set());
-    await loadData();
-  };
-
-  const handleBulkDeactivate = async () => {
-    if (selectedCustomers.size === 0) return;
-    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000)
-      .toISOString()
-      .split("T")[0];
-    for (const id of selectedCustomers) {
-      await db.updateCustomer(id, {
-        valid_until: yesterday,
-        card_status: "renew",
-      });
-    }
-    setSelectedCustomers(new Set());
-    await loadData();
-  };
-
-  const handleBulkDelete = async () => {
-    if (selectedCustomers.size === 0) return;
-    if (!confirm(`Delete ${selectedCustomers.size} selected customers?`)) return;
-    for (const id of selectedCustomers) {
-      await db.deleteCustomer(id);
-    }
-    setSelectedCustomers(new Set());
-    await loadData();
   };
 
   const getCardStatusBadge = (c: Customer) => {
@@ -2580,7 +2570,7 @@ export default function AdminDashboard({
   const adminLive = useLiveRefresh(refreshLive, {
     intervalMs: 2000,
     enabled: activeTab !== "customization" && activeTab !== "payments",
-    pause: shopModalOpen || cardModalOpen || adminModalOpen || smtpModalOpen || geoModalOpen || locationPerfModalOpen || !!qrModalShop,
+    pause: shopModalOpen || cardModalOpen || adminModalOpen || smtpModalOpen || geoModalOpen || locationPerfModalOpen || !!qrModalShop || Boolean(pdfPreviewUrl),
   });
 
   // Give every shop missing a guest-scan QR a valid unique one.
@@ -2846,28 +2836,34 @@ export default function AdminDashboard({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 dark:border-slate-800 pt-3">
-                        {shop.contract && (
-                          <a
-                            href={shop.contract}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-[10px] font-bold uppercase tracking-wider cursor-pointer"
-                            title="View uploaded contract document"
-                          >
-                            <FileText className="w-3.5 h-3.5" /> Contract
-                          </a>
-                        )}
-                        {shop.rdb_certificate && (
-                          <a
-                            href={shop.rdb_certificate}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-[10px] font-bold uppercase tracking-wider"
-                            title="View uploaded RDB business registration certificate"
-                          >
-                            <FileText className="w-3.5 h-3.5" /> RDB Certificate
-                          </a>
-                        )}
+                        {(() => {
+                          const contractHref = safeDocumentHref(shop.contract);
+                          return contractHref ? (
+                            <a
+                              href={contractHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-[10px] font-bold uppercase tracking-wider cursor-pointer"
+                              title="View uploaded contract document"
+                            >
+                              <FileText className="w-3.5 h-3.5" /> Contract
+                            </a>
+                          ) : null;
+                        })()}
+                        {(() => {
+                          const rdbHref = safeDocumentHref(shop.rdb_certificate);
+                          return rdbHref ? (
+                            <a
+                              href={rdbHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-[10px] font-bold uppercase tracking-wider"
+                              title="View uploaded RDB business registration certificate"
+                            >
+                              <FileText className="w-3.5 h-3.5" /> RDB Certificate
+                            </a>
+                          ) : null;
+                        })()}
                         {!shop.contract && (
                           <span className="text-[10px] text-red-500 font-semibold uppercase tracking-wider">
                             No contract
@@ -3186,26 +3182,32 @@ export default function AdminDashboard({
                                No QR code yet
                              </span>
                            )}
-                           {shop.contract && (
-                             <a
-                               href={shop.contract}
-                               target="_blank"
-                               rel="noreferrer"
-                               className="px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200"
-                             >
-                               Contract
-                             </a>
-                           )}
-                           {shop.rdb_certificate && (
-                             <a
-                               href={shop.rdb_certificate}
-                               target="_blank"
-                               rel="noreferrer"
-                               className="px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200"
-                             >
-                               RDB
-                             </a>
-                           )}
+                           {(() => {
+                             const contractHref = safeDocumentHref(shop.contract);
+                             return contractHref ? (
+                               <a
+                                 href={contractHref}
+                                 target="_blank"
+                                 rel="noopener noreferrer"
+                                 className="px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                               >
+                                 Contract
+                               </a>
+                             ) : null;
+                           })()}
+                           {(() => {
+                             const rdbHref = safeDocumentHref(shop.rdb_certificate);
+                             return rdbHref ? (
+                               <a
+                                 href={rdbHref}
+                                 target="_blank"
+                                 rel="noopener noreferrer"
+                                 className="px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                               >
+                                 RDB
+                               </a>
+                             ) : null;
+                           })()}
                          </div>
 
                          <div className="grid grid-cols-2 gap-2">
@@ -3310,8 +3312,14 @@ export default function AdminDashboard({
                          </td>
                          <td className="p-3">
                            <div className="flex gap-1">
-                             {shop.contract && <a href={shop.contract} target="_blank" className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded text-[10px] font-semibold text-slate-700 dark:text-slate-200">Contract</a>}
-                             {shop.rdb_certificate && <a href={shop.rdb_certificate} target="_blank" className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded text-[10px] font-semibold text-slate-700 dark:text-slate-200">RDB</a>}
+                             {(() => {
+                               const contractHref = safeDocumentHref(shop.contract);
+                               return contractHref ? <a href={contractHref} target="_blank" rel="noopener noreferrer" className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded text-[10px] font-semibold text-slate-700 dark:text-slate-200">Contract</a> : null;
+                             })()}
+                             {(() => {
+                               const rdbHref = safeDocumentHref(shop.rdb_certificate);
+                               return rdbHref ? <a href={rdbHref} target="_blank" rel="noopener noreferrer" className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded text-[10px] font-semibold text-slate-700 dark:text-slate-200">RDB</a> : null;
+                             })()}
                            </div>
                          </td>
                          <td className="p-3 text-right">
@@ -4437,29 +4445,6 @@ export default function AdminDashboard({
                 </span>
               </div>
 
-               {/* BULK ACTIONS (Super Admin Only) */}
-               {currentAdminRole === "super_admin" && getFilteredCustomers().length > 0 && (
-                 <div className="flex flex-wrap items-center gap-2 mb-4 p-3 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800">
-                   <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-                     <input
-                       type="checkbox"
-                       checked={selectedCustomers.size === getFilteredCustomers().length && getFilteredCustomers().length > 0}
-                       onChange={handleSelectAllCustomers}
-                       className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-emerald-600 dark:text-emerald-400 focus:ring-emerald-500"
-                     />
-                     Select All
-                   </label>
-                   {selectedCustomers.size > 0 && (
-                     <>
-                       <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold">{selectedCustomers.size} selected</span>
-                       <button onClick={handleBulkActivate} className="px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg text-[10px] font-bold cursor-pointer">Activate</button>
-                       <button onClick={handleBulkDeactivate} className="px-3 py-1.5 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900 rounded-lg text-[10px] font-bold cursor-pointer">Deactivate</button>
-<button onClick={handleBulkDelete} className="px-3 py-1.5 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900 rounded-lg text-[10px] font-bold cursor-pointer">Delete</button>
-                      </>
-                    )}
-                  </div>
-                )}
-
                 {/* MOBILE CUSTOMER CARDS */}
                 <div className="md:hidden space-y-3">
                   {getFilteredCustomers().length === 0 ? (
@@ -4473,15 +4458,6 @@ export default function AdminDashboard({
                         className="mi-touch-card rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-3.5 space-y-3"
                       >
                         <div className="flex items-start gap-2.5">
-                          {currentAdminRole === "super_admin" && (
-                            <input
-                              type="checkbox"
-                              aria-label={`Select ${c.name}`}
-                              checked={selectedCustomers.has(c.id)}
-                              onChange={() => handleSelectCustomer(c.id)}
-                              className="mt-1 w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-emerald-600 focus:ring-emerald-500 shrink-0"
-                            />
-                          )}
                           <div className="bg-white dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-800 rounded-lg shrink-0">
                             <img
                               src={`https://api.qrserver.com/v1/create-qr-code/?size=48x48&data=${encodeURIComponent(buildCardUrl(c.qr_code))}&margin=1`}
@@ -4502,7 +4478,7 @@ export default function AdminDashboard({
                             </p>
                             {c.phone && (
                               <a
-                                href={`tel:${c.phone.replace(/\s+/g, "")}`}
+                                href={`tel:${c.phone.replace(/[^\d+]/g, "")}`}
                                 className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 mt-1"
                               >
                                 <Phone className="w-3 h-3 shrink-0" />
@@ -4577,16 +4553,6 @@ export default function AdminDashboard({
                   <table className="w-full text-xs border-collapse">
                     <thead>
                       <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 uppercase tracking-wider text-[10px]">
-                        {currentAdminRole === "super_admin" && (
-                          <th className="p-3 text-left w-8">
-                            <input
-                              type="checkbox"
-                              checked={selectedCustomers.size === getFilteredCustomers().length && getFilteredCustomers().length > 0}
-                              onChange={handleSelectAllCustomers}
-                              className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-emerald-600 dark:text-emerald-400 focus:ring-emerald-500"
-                            />
-                          </th>
-                        )}
                         <th className="p-3 text-left">QR Code</th>
                         <th className="p-3 text-left">Customer Name</th>
                         <th className="p-3 text-left">Email</th>
@@ -4599,12 +4565,9 @@ export default function AdminDashboard({
                    </thead>
                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200 font-semibold">
                       {getFilteredCustomers().length === 0 ? (
-                        <tr><td colSpan={currentAdminRole === "super_admin" ? 9 : 8} className="p-8 text-center text-slate-400">No matching members found.</td></tr>
+                        <tr><td colSpan={8} className="p-8 text-center text-slate-400">No matching members found.</td></tr>
                       ) : getFilteredCustomers().map((c) => (
                        <tr key={c.id} className="hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                         {currentAdminRole === "super_admin" && (
-                           <td className="p-3"><input type="checkbox" checked={selectedCustomers.has(c.id)} onChange={() => handleSelectCustomer(c.id)} className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-emerald-600 dark:text-emerald-400 focus:ring-emerald-500" /></td>
-                         )}
                          <td className="p-3">
                             <div className="bg-white dark:bg-slate-900 p-0.5 border border-slate-200 dark:border-slate-800 rounded inline-block">
                               <img src={`https://api.qrserver.com/v1/create-qr-code/?size=40x40&data=${encodeURIComponent(buildCardUrl(c.qr_code))}&margin=1`} alt="qr" className="w-8 h-8" referrerPolicy="no-referrer" />
@@ -5983,6 +5946,7 @@ export default function AdminDashboard({
 
                     const printWindow = window.open("", "_blank");
                     if (printWindow) {
+                      printWindow.opener = null;
                       printWindow.document.write(
                         `<html>
                           <head>
@@ -6109,16 +6073,41 @@ export default function AdminDashboard({
 
         {/* PDF PREVIEW MODAL */}
         {pdfPreviewUrl && (
-          <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-            <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-4xl w-full h-[90vh] shadow-2xl flex flex-col overflow-hidden">
-              <div className="flex items-center justify-between p-4 border-b border-slate-200 dark:border-slate-800">
-                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">PDF Preview — Review before downloading</h3>
-                <div className="flex items-center gap-2">
-                  <button onClick={handleConfirmDownload} className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold cursor-pointer flex items-center gap-1.5"><Download className="w-3.5 h-3.5" />Download PDF</button>
-                  <button onClick={() => setPdfPreviewUrl(null)} className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-bold cursor-pointer">Close</button>
+          <div
+            className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 z-50"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) closePdfPreview();
+            }}
+          >
+            <div
+              id="admin-pdf-preview-modal"
+              role="dialog"
+              aria-modal="true"
+              className="bg-white dark:bg-slate-900 rounded-2xl max-w-4xl w-full h-[90vh] shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 p-3 sm:p-4 border-b border-slate-200 dark:border-slate-800">
+                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
+                  {pdfPreviewTitle || "PDF Preview"}
+                </h3>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleConfirmDownload}
+                    className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Download PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closePdfPreview}
+                    className="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-bold cursor-pointer"
+                  >
+                    Close
+                  </button>
                 </div>
               </div>
-              <iframe src={pdfPreviewUrl} className="flex-1 w-full border-0" title="PDF Preview" />
+              <iframe src={pdfPreviewUrl} className="flex-1 w-full border-0 bg-slate-100 dark:bg-slate-950" title={pdfPreviewTitle || "PDF Preview"} />
             </div>
           </div>
         )}

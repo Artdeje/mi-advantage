@@ -191,6 +191,7 @@ export default function ShopDashboard({
       alert('Pop-up blocked. Please allow pop-ups for this app to view the report.');
       return;
     }
+    reportWindow.opener = null;
 
     const reportSales = getFilteredAndSortedSales();
     const repGross = reportSales.reduce((acc, curr) => acc + curr.amount_before_discount, 0);
@@ -284,7 +285,7 @@ export default function ShopDashboard({
 
           <div class="footer-notes">
             <div>
-              <p style="margin: 0; font-weight: bold;">Certified ${(customization?.card_wordmark || customization?.title || 'Loyalty Network').trim()} Loyalty Network</p>
+              <p style="margin: 0; font-weight: bold;">Certified ${escapeHtml((customization?.card_wordmark || customization?.title || 'Loyalty Network').trim())} Loyalty Network</p>
               <p style="margin: 5px 0 0 0;">Compute rate: ${shopDetails?.discount_percent || 0}% Authorized Member Discount</p>
             </div>
             <div style="text-align: right;">

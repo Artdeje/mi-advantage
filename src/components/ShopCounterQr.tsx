@@ -1,5 +1,6 @@
 import React from "react";
 import { Shop } from "../types";
+import { safeImageSrc } from "../lib/escapeHtml";
 import {
   CARD_BG,
   CARD_CYAN,
@@ -80,7 +81,7 @@ export function buildShopQrSvg(shop: Shop, qrValue: string, systemTitle: string)
   const name = (shop.shop_name || "Partner Shop").trim();
   const lines = splitName(name);
   const service = SERVICE_LABELS[shop.business_type || "other"] || (shop.business_type || "OTHER").toUpperCase();
-  const logo = (shop.profile_picture || "").trim();
+  const logo = safeImageSrc(shop.profile_picture) || "";
   const code = (shop.qr_code || shop.id || "").trim();
   const brand = (systemTitle || "MI ADVANTAGE").toUpperCase().trim();
   const mark = splitWordmark(brand);
@@ -261,6 +262,7 @@ export function printShopQrSvg(shop: Shop, qrValue: string, systemTitle: string)
   const svg = buildShopQrSvg(shop, qrValue, systemTitle);
   const w = window.open("", "_blank", "width=560,height=760");
   if (!w) return;
+  w.opener = null;
   const safeTitle = String(shop.shop_name || "Shop")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")

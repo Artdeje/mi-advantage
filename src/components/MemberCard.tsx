@@ -1,6 +1,7 @@
 import React from "react";
 import { Customer } from "../types";
 import { DEFAULT_CARD_LABELS, type CardLabels } from "../lib/cardLabels";
+import { safeImageSrc } from "../lib/escapeHtml";
 
 /**
  * The Mi Advantage member card.
@@ -152,7 +153,8 @@ const svgEsc = (s: string) =>
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 
 /** Merge caller labels over the defaults, ignoring blank overrides. */
 function cardCopy(labels?: Partial<CardLabels>): CardLabels {
@@ -241,13 +243,14 @@ ${SVG_DEFS}
     <text x="48" y="246" font-size="58">${svgEsc(copy.frontSubtitle)}</text>
   </g>
 
-  ${
-    opts.logoUrl
-      ? `<image href="${svgEsc(opts.logoUrl)}" x="48" y="300" height="120" width="240" preserveAspectRatio="xMinYMid meet"/>`
+  ${(() => {
+    const safeLogo = safeImageSrc(opts.logoUrl);
+    return safeLogo
+      ? `<image href="${svgEsc(safeLogo)}" x="48" y="300" height="120" width="240" preserveAspectRatio="xMinYMid meet"/>`
       : `<text x="44" y="430" font-family="Arial Black, Arial, Helvetica, sans-serif" font-weight="900" font-style="italic" font-size="140" letter-spacing="-10" fill="url(#cx-gold-text)">${svgEsc(
           opts.brand.slice(0, 2),
-        )}</text>`
-  }
+        )}</text>`;
+  })()}
   <text x="48" y="482" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-style="italic" font-size="26" letter-spacing="1.2" fill="#e8b13a">${svgEsc(copy.frontSubtitle)}</text>
   <text x="952" y="482" text-anchor="end" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="16" fill="#7f8ea3">${svgEsc(
     opts.name.toUpperCase(),
@@ -311,7 +314,12 @@ ${SVG_DEFS}
 
   <rect x="586" y="92" width="330" height="330" rx="18" fill="#ffffff" stroke="#00c8f0" stroke-width="7"/>
   <rect x="596" y="102" width="310" height="310" rx="12" fill="none" stroke="#00c8f0" stroke-width="2" opacity="0.6"/>
-  <image href="${svgEsc(opts.qrUrl)}" x="606" y="112" width="290" height="290" preserveAspectRatio="xMidYMid meet"/>
+  ${(() => {
+    const safeQr = safeImageSrc(opts.qrUrl);
+    return safeQr
+      ? `<image href="${svgEsc(safeQr)}" x="606" y="112" width="290" height="290" preserveAspectRatio="xMidYMid meet"/>`
+      : "";
+  })()}
 
   <g font-family="Arial Black, Arial, Helvetica, sans-serif" font-weight="900">
     <rect x="360" y="462" width="180" height="74" rx="10" fill="none" stroke="#e8b13a" stroke-width="2"/>
