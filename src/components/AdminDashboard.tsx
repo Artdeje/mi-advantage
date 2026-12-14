@@ -847,10 +847,15 @@ export default function AdminDashboard({
     const firstUnused = RWANDA_CITIES.find(
       (c) => !locations.some((l) => l.name.toLowerCase() === c.name.toLowerCase()),
     );
-    const fallback = firstUnused || RWANDA_CITIES[0];
+    const initialProvince = firstUnused?.province || RWANDA_PROVINCES[0] || "Kigali City";
+    const citiesInProvince = RWANDA_CITIES.filter((c) => c.province === initialProvince);
+    const firstUnusedInProv = citiesInProvince.find(
+      (c) => !locations.some((l) => l.name.toLowerCase() === c.name.toLowerCase()),
+    );
+    const fallback = firstUnusedInProv || citiesInProvince[0];
+    setGeoProvince(initialProvince);
     setGeoCityChoice(fallback ? fallback.name : "__custom__");
     setGeoCustomName("");
-    setGeoProvince(fallback?.province || "Kigali City");
     setGeoIsActive(true);
     setGeoMsg("");
     setGeoModalOpen(false);
@@ -867,17 +872,34 @@ export default function AdminDashboard({
       (c) => c.name.toLowerCase() === loc.name.trim().toLowerCase(),
     );
     if (preset) {
+      setGeoProvince(loc.province || preset.province);
       setGeoCityChoice(preset.name);
       setGeoCustomName("");
-      setGeoProvince(loc.province || preset.province);
     } else {
+      setGeoProvince(loc.province || findRwandaProvince(loc.name) || RWANDA_PROVINCES[0]);
       setGeoCityChoice("__custom__");
       setGeoCustomName(loc.name);
-      setGeoProvince(loc.province || findRwandaProvince(loc.name) || "");
     }
     setGeoIsActive(loc.is_active !== false);
     setGeoMsg("");
     setGeoModalOpen(true);
+  };
+
+  const handleGeoProvinceChange = (prov: string) => {
+    setGeoProvince(prov);
+    const citiesInProv = RWANDA_CITIES.filter((c) => c.province === prov);
+    if (citiesInProv.length === 0) {
+      setGeoCityChoice("__custom__");
+      return;
+    }
+    const nextCity =
+      (!isEditingLocation
+        ? citiesInProv.find(
+            (c) => !locations.some((l) => l.name.toLowerCase() === c.name.toLowerCase()),
+          )
+        : null) || citiesInProv[0];
+    setGeoCityChoice(nextCity ? nextCity.name : "__custom__");
+    setGeoCustomName("");
   };
 
   const handleGeoCityChoiceChange = (val: string) => {
@@ -6126,7 +6148,26 @@ export default function AdminDashboard({
               <form onSubmit={handleSaveLocation} className="space-y-4 mt-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
-                    Rwandan City / District
+                    Province
+                  </label>
+                  <select
+                    id="geo-province-select"
+                    required
+                    value={geoProvince}
+                    onChange={(e) => handleGeoProvinceChange(e.target.value)}
+                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
+                  >
+                    {RWANDA_PROVINCES.map((prov) => (
+                      <option key={prov} value={prov}>
+                        {prov}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                    District / City
                   </label>
                   <select
                     id="geo-city-select"
@@ -6134,21 +6175,20 @@ export default function AdminDashboard({
                     onChange={(e) => handleGeoCityChoiceChange(e.target.value)}
                     className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
                   >
-                    {RWANDA_PROVINCES.map((prov) => (
-                      <optgroup key={prov} label={prov}>
-                        {RWANDA_CITIES.filter((c) => c.province === prov).map((city) => {
-                          const alreadyAdded =
-                            !isEditingLocation &&
-                            locations.some((l) => l.name.toLowerCase() === city.name.toLowerCase());
-                          return (
-                            <option key={city.name} value={city.name} disabled={alreadyAdded}>
-                              {city.name}
-                              {alreadyAdded ? " (Added)" : ""}
-                            </option>
-                          );
-                        })}
-                      </optgroup>
-                    ))}
+                    {(geoProvince
+                      ? RWANDA_CITIES.filter((c) => c.province === geoProvince)
+                      : RWANDA_CITIES
+                    ).map((city) => {
+                      const alreadyAdded =
+                        !isEditingLocation &&
+                        locations.some((l) => l.name.toLowerCase() === city.name.toLowerCase());
+                      return (
+                        <option key={city.name} value={city.name} disabled={alreadyAdded}>
+                          {city.name}
+                          {alreadyAdded ? " (Added)" : ""}
+                        </option>
+                      );
+                    })}
                     <option value="__custom__">Other City</option>
                   </select>
                 </div>
@@ -6169,25 +6209,6 @@ export default function AdminDashboard({
                     />
                   </div>
                 )}
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
-                    Province
-                  </label>
-                  <select
-                    id="geo-province-select"
-                    value={geoProvince}
-                    onChange={(e) => setGeoProvince(e.target.value)}
-                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
-                  >
-                    <option value="">Select Province</option>
-                    {RWANDA_PROVINCES.map((prov) => (
-                      <option key={prov} value={prov}>
-                        {prov}
-                      </option>
-                    ))}
-                  </select>
-                </div>
 
                 {isEditingLocation && (
                   <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
