@@ -15,7 +15,7 @@ export default function LiveBadge({
   live: LiveRefreshState;
   compact?: boolean;
 }) {
-  const { lastUpdated, isRefreshing, error, paused, userPaused, toggleUserPause, refreshNow } = live;
+  const { lastUpdated, isRefreshing, error, paused, userPaused, toggleUserPause, refreshNow, networkTier, networkLabel } = live;
   const [, tick] = useState(0);
 
   // Keep "x s ago" honest even when a poll returned identical data.
@@ -25,21 +25,27 @@ export default function LiveBadge({
   }, []);
 
   const secondsAgo = lastUpdated ? Math.max(0, Math.round((Date.now() - lastUpdated) / 1000)) : null;
-  const tone = error
+  const isOffline = networkTier === "offline";
+  const tone = isOffline || error
     ? "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900"
     : paused
       ? "bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700"
       : "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-900";
 
-  const label = error
-    ? "Reconnecting"
-    : userPaused
-      ? "Paused"
-      : secondsAgo === null
-        ? "Live · 2s"
-        : secondsAgo <= 2
-          ? "Live · 2s"
-          : `Live · ${secondsAgo}s`;
+  const tierShort =
+    networkTier === "edge-2g" ? "2G" : networkTier === "3g" ? "3G" : "4G";
+
+  const label = isOffline
+    ? "Offline"
+    : error
+      ? "Reconnecting"
+      : userPaused
+        ? "Paused"
+        : secondsAgo === null
+          ? `Live · ${tierShort}`
+          : secondsAgo <= 3
+            ? `Live · ${tierShort}`
+            : `Live · ${secondsAgo}s`;
 
   return (
     <span className="inline-flex items-center gap-1 shrink-0">
@@ -47,11 +53,13 @@ export default function LiveBadge({
         type="button"
         onClick={toggleUserPause}
         title={
-          userPaused
-            ? "Resume 2-second live sync"
-            : error
-              ? `Live sync error: ${error}. Click to pause.`
-              : `Synced every 2s · updated ${secondsAgo ?? 0}s ago. Click to pause.`
+          isOffline
+            ? "Device offline — sync paused until reconnected."
+            : userPaused
+              ? "Resume live sync"
+              : error
+                ? `Live sync error: ${error}. Click to pause.`
+                : `Network: ${networkLabel} · updated ${secondsAgo ?? 0}s ago. Click to pause.`
         }
         aria-label={userPaused ? "Resume live sync" : "Pause live sync"}
         className={`inline-flex items-center gap-1.5 rounded-full border font-bold uppercase tracking-wider whitespace-nowrap cursor-pointer active:scale-95 transition-all ${
@@ -59,12 +67,12 @@ export default function LiveBadge({
         } ${tone}`}
       >
         <span className="relative flex h-1.5 w-1.5 shrink-0">
-          {!paused && !error && (
+          {!paused && !error && !isOffline && (
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
           )}
           <span
             className={`relative inline-flex h-1.5 w-1.5 rounded-full ${
-              error ? "bg-amber-500" : paused ? "bg-slate-400" : "bg-emerald-500"
+              isOffline || error ? "bg-amber-500" : paused ? "bg-slate-400" : "bg-emerald-500"
             }`}
           />
         </span>

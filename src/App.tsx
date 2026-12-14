@@ -5,6 +5,7 @@ import { getSupabase } from "./lib/supabaseClient";
 import { AuthUser, Customization } from "./types";
 import CircularLoader from "./components/CircularLoader";
 import { AppErrorBoundary } from "./components/ErrorBoundary";
+import NetworkStatusBanner from "./components/NetworkStatusBanner";
 import { applyTheme, getInitialTheme } from "./lib/theme";
 
 // Load routes on demand so first paint on slow cellular connections only
@@ -23,14 +24,18 @@ const ShopDashboard = React.lazy(() => import("./components/ShopDashboard"));
 // working on every device.
 function normalizeLegacyHashUrl() {
   if (typeof window === "undefined") return;
-  const hash = window.location.hash || "";
-  if (!hash.startsWith("#/")) return;
-  const target = hash.slice(1);
-  const q = target.indexOf("?");
-  const pathname = q === -1 ? target : target.slice(0, q);
-  const search = q === -1 ? "" : target.slice(q);
-  const base = window.location.pathname.replace(/\/+$/, "");
-  window.history.replaceState(null, "", (base || "") + pathname + search);
+  try {
+    const hash = window.location.hash || "";
+    if (!hash.startsWith("#/")) return;
+    const target = hash.slice(1);
+    const q = target.indexOf("?");
+    const pathname = q === -1 ? target : target.slice(0, q);
+    const search = q === -1 ? "" : target.slice(q);
+    const base = window.location.pathname.replace(/\/+$/, "");
+    window.history.replaceState(null, "", (base || "") + pathname + search);
+  } catch {
+    /* ignore restricted WebView history errors */
+  }
 }
 
 normalizeLegacyHashUrl();
@@ -222,6 +227,7 @@ export default function App() {
   return (
     <AppErrorBoundary>
       <BrowserRouter>
+        <NetworkStatusBanner />
         <AppContent />
       </BrowserRouter>
     </AppErrorBoundary>

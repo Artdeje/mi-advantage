@@ -7,10 +7,10 @@ export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss()],
     build: {
-      // No manualChunks: forcing recharts/jsPDF into named chunks also pulled
-      // their shared dependencies (React) into those chunks, which made the
-      // entry statically import them and preload ~850 kB on every page. Rollup
-      // now keeps them in the lazy route chunks that actually need them.
+      // Broaden mobile JS/CSS compatibility (budget Android WebViews, Safari 13+, Edge, Opera).
+      // Keep Vite's default Rollup chunking so lazy routes stay small and on-demand.
+      target: ["es2018", "chrome70", "safari13", "edge79", "firefox68"],
+      cssTarget: ["chrome70", "safari13"],
     },
     resolve: {
       alias: {

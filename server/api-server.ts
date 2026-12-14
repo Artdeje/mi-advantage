@@ -493,7 +493,10 @@ async function hashPasswordsInPayload(table: string, rows: Record<string, any>[]
 // ==========================================
 
 app.post("/api/db/auth/login", async (req, res) => {
-  const rl = authRateLimit.check(clientIpOf(req));
+  const ip = clientIpOf(req);
+  const rawEmail = String(req.body?.email || "").toLowerCase().trim();
+  const rlKey = rawEmail ? `${ip}:${rawEmail}` : ip;
+  const rl = authRateLimit.check(rlKey);
   if (!rl.allowed) {
     res.status(429).json({ error: `Too many authentication attempts. Try again in ${rl.retryAfterSec}s.` });
     return;
@@ -1881,11 +1884,18 @@ if (fs.existsSync(path.join(DIST_DIR, "index.html"))) {
       },
     }),
   );
+  // Missing hashed assets must return 404 (never index.html) so mobile browsers do not fail on MIME type.
+  app.use("/assets", (_req, res) => {
+    res.status(404).type("text/plain").send("Asset not found");
+  });
   app.use(
     express.static(DIST_DIR, {
       setHeaders: (res, filePath) => {
-        if (filePath.endsWith("index.html")) {
+        if (filePath.endsWith("index.html") || filePath.endsWith("sw.js")) {
           res.setHeader("Cache-Control", "no-cache, must-revalidate");
+        } else if (filePath.endsWith(".webmanifest")) {
+          res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+          res.setHeader("Cache-Control", "public, max-age=3600");
         } else {
           res.setHeader("Cache-Control", "public, max-age=3600");
         }
@@ -1946,7 +1956,7 @@ const server = app.listen(PORT, "0.0.0.0", async () => {
 // Keep-alive longer than Render/Cloudflare ingress idle pools avoids proxy 502 resets on slow mobile links.
 server.keepAliveTimeout = 65_000;
 server.headersTimeout = 66_000;
-server.requestTimeout = 30_000;
+server.requestTimeout = 90_000;
 server.on("error", (err: NodeJS.ErrnoException) => {
   if (err.code === "EADDRINUSE") {
     console.error(`Port ${PORT} already in use.`);

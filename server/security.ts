@@ -224,7 +224,19 @@ export function sanitizeRows<T>(
   return sanitizeRow(table, data, session) as T;
 }
 
-export function clientIpOf(req: { ip?: string; socket?: { remoteAddress?: string } }): string {
+export function clientIpOf(req: {
+  ip?: string;
+  headers?: Record<string, string | string[] | undefined>;
+  socket?: { remoteAddress?: string };
+}): string {
+  const cfIp = req.headers?.["cf-connecting-ip"];
+  if (typeof cfIp === "string" && cfIp.trim()) return cfIp.trim();
+  const xff = req.headers?.["x-forwarded-for"];
+  const rawXff = Array.isArray(xff) ? xff[0] : xff;
+  if (typeof rawXff === "string" && rawXff.trim()) {
+    const first = rawXff.split(",")[0].trim();
+    if (first) return first;
+  }
   return String(req.ip || req.socket?.remoteAddress || "unknown");
 }
 

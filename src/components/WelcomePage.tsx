@@ -47,7 +47,6 @@ export default function WelcomePage() {
         backgroundSize: "cover",
         backgroundPosition: "center",
         backgroundRepeat: "no-repeat",
-        backgroundAttachment: "fixed" as const,
       };
     }
     if (useGradient) {

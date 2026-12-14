@@ -3,6 +3,7 @@ import { db } from "../lib/supabase";
 import { Shop } from "../types";
 import { ChevronLeft, ChevronRight, Store, X } from "./AdminIcons";
 import { useLiveRefresh } from "../lib/useLiveRefresh";
+import { useNetworkProfile } from "../lib/networkProfile";
 import CircularLoader from "./CircularLoader";
 
 const AUTOPLAY_MS = 5000;
@@ -44,6 +45,7 @@ function monogramStyle(name: string): React.CSSProperties {
  * track for users who prefer reduced motion.
  */
 export default function PartnerCarousel({ overArtwork = false }: { overArtwork?: boolean }) {
+  const net = useNetworkProfile();
   const [partners, setPartners] = useState<Shop[]>([]);
   const [loading, setLoading] = useState(true);
   const [index, setIndex] = useState(0);
@@ -72,7 +74,7 @@ export default function PartnerCarousel({ overArtwork = false }: { overArtwork?:
     void loadFull();
   }, [loadFull]);
 
-  // Lightweight 2-second live sync: skips base64 logos unless a new partner ID appears.
+  // Lightweight live sync: skips base64 logos unless a new partner ID appears; paused on Edge/2G Data Saver.
   const syncLite = useCallback(async () => {
     const lite = (await db.getPartnersLite()).filter((s) => !!s.shop_name);
     if (lite.some((s) => !knownIdsRef.current.has(s.id))) {
@@ -93,7 +95,7 @@ export default function PartnerCarousel({ overArtwork = false }: { overArtwork?:
     });
   }, [loadFull]);
 
-  useLiveRefresh(syncLite, { intervalMs: 2000, enabled: !loading });
+  useLiveRefresh(syncLite, { intervalMs: 2000, enabled: !loading && !net.lowDataMode });
 
   useEffect(() => {
     const onResize = () => setIsPhone(isPhoneWidth(window.innerWidth));

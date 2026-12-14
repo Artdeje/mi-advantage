@@ -1,4 +1,24 @@
 import React from "react";
+import { safeSessionGet, safeSessionSet } from "../lib/safeStorage";
+
+function isChunkLoadError(error: Error | null): boolean {
+  const msg = String(error?.message || "");
+  return (
+    error?.name === "ChunkLoadError" ||
+    /Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk .* failed|Expected a JavaScript/i.test(msg)
+  );
+}
+
+function hardRefreshApp() {
+  try {
+    if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+      navigator.serviceWorker.getRegistrations().then((regs) => {
+        regs.forEach((r) => r.active?.postMessage({ type: "CLEAR_CACHES" }));
+      }).catch(() => {});
+    }
+  } catch { /* ignore */ }
+  window.location.reload();
+}
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -21,6 +41,10 @@ export class AdminErrorBoundary extends React.Component<ErrorBoundaryProps, Erro
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     console.error("AdminDashboard render error:", error, info);
+    if (isChunkLoadError(error) && !safeSessionGet("mi_chunk_reload")) {
+      safeSessionSet("mi_chunk_reload", "1");
+      hardRefreshApp();
+    }
   }
 
   render() {
@@ -29,12 +53,11 @@ export class AdminErrorBoundary extends React.Component<ErrorBoundaryProps, Erro
         <div className="max-w-lg mx-auto my-16 p-6 bg-white rounded-2xl border border-red-200 shadow-sm text-center">
           <div className="w-12 h-12 rounded-full bg-red-50 text-red-500 flex items-center justify-center mx-auto mb-4 text-2xl">⚠</div>
           <h2 className="text-lg font-bold text-slate-800 mb-2">Dashboard Error</h2>
-          <p className="text-xs text-slate-600 mb-4">Something failed while loading the admin panel.</p>
           <pre className="text-[10px] text-left bg-slate-900 text-slate-200 p-3 rounded-lg overflow-auto max-h-40">{this.state.error?.message || "Unknown error"}</pre>
           <button
             onClick={() => {
               this.setState({ hasError: false, error: null });
-              window.location.reload();
+              hardRefreshApp();
             }}
             className="mt-4 px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-bold cursor-pointer"
           >
@@ -59,6 +82,10 @@ export class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorB
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     console.error("Application render error:", error, info);
+    if (isChunkLoadError(error) && !safeSessionGet("mi_chunk_reload")) {
+      safeSessionSet("mi_chunk_reload", "1");
+      hardRefreshApp();
+    }
   }
 
   render() {
@@ -69,10 +96,7 @@ export class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorB
             <div className="w-12 h-12 rounded-full bg-red-50 dark:bg-red-950/60 text-red-500 flex items-center justify-center mx-auto text-2xl">
               ⚠
             </div>
-            <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100">Something went wrong</h2>
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              A temporary page error occurred. Reload to continue.
-            </p>
+            <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100">Connection / Load Error</h2>
             {this.state.error?.message && (
               <pre className="text-[10px] text-left bg-slate-900 text-slate-200 p-3 rounded-lg overflow-auto max-h-32">
                 {this.state.error.message}
@@ -83,7 +107,7 @@ export class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorB
                 type="button"
                 onClick={() => {
                   this.setState({ hasError: false, error: null });
-                  window.location.reload();
+                  hardRefreshApp();
                 }}
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer"
               >

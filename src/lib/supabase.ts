@@ -11,6 +11,7 @@ import {
   LocationItem,
 } from "../types";
 import { getSupabase } from "./supabaseClient";
+import { safeGetJson, safeRemoveItem, safeSetJson } from "./safeStorage";
 import {
   sendEmail,
   codeEmailTemplate,
@@ -381,14 +382,13 @@ const DEFAULT_CUSTOMIZATION: Customization = {
 };
 export class SupabaseDatabaseService {
   get currentUser(): AuthUser | null {
-    const user = localStorage.getItem("mi_auth_user");
-    return user ? JSON.parse(user) : null;
+    return safeGetJson<AuthUser>("mi_auth_user");
   }
   set currentUser(val: AuthUser | null) {
     if (val) {
-      localStorage.setItem("mi_auth_user", JSON.stringify(val));
+      safeSetJson("mi_auth_user", val);
     } else {
-      localStorage.removeItem("mi_auth_user");
+      safeRemoveItem("mi_auth_user");
     }
   }
 
@@ -527,11 +527,14 @@ export class SupabaseDatabaseService {
   async getPartners(): Promise<Shop[]> {
     try {
       const { data, error } = await getSupabase().get<Shop[]>("/api/db/partners");
-      if (error || !data) return [];
-      return data;
+      if (!error && data) {
+        safeSetJson("mi_cache_partners", data);
+        return data;
+      }
     } catch {
-      return [];
+      /* fallback to cache below */
     }
+    return safeGetJson<Shop[]>("mi_cache_partners") || [];
   }
 
   async getPartnersLite(): Promise<Shop[]> {
@@ -1491,11 +1494,15 @@ export class SupabaseDatabaseService {
         .from("customization")
         .select("*")
         .maybeSingle();
-      if (!error && data) return data as Customization;
+      if (!error && data) {
+        const cust = data as Customization;
+        safeSetJson("mi_cache_customization", cust);
+        return cust;
+      }
     } catch (e) {
       console.warn("Supabase customization query failed:", e);
     }
-    return DEFAULT_CUSTOMIZATION;
+    return safeGetJson<Customization>("mi_cache_customization") || DEFAULT_CUSTOMIZATION;
   }
 
   async updateCustomization(
@@ -1508,6 +1515,7 @@ export class SupabaseDatabaseService {
       await getSupabase()
         .from("customization")
         .upsert([{ id: "global-config", ...updated }]);
+      safeSetJson("mi_cache_customization", updated);
     } catch (e) {
       console.warn("Supabase customization save failed:", e);
     }

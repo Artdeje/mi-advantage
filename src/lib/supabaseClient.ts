@@ -1,22 +1,73 @@
+import { getNetworkSnapshot, reportNetworkSample } from "./networkProfile";
+import { safeGetItem, safeRemoveItem, safeSetItem } from "./safeStorage";
+
 const API_BASE =
   (typeof import.meta !== "undefined" && (import.meta as any).env?.VITE_API_URL) || "";
 const TOKEN_KEY = "mi_auth_token";
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || status === 502 || status === 503 || status === 504;
+}
+
 async function fetchWithTimeout(
   input: RequestInfo | URL,
   init: RequestInit = {},
-  timeoutMs = 15000,
+  timeoutMs?: number,
+  maxRetries?: number,
 ): Promise<Response> {
-  if (typeof AbortController === "undefined" || init.signal) {
-    return fetch(input, init);
+  const method = String(init.method || "GET").toUpperCase();
+  const isIdempotentGet = method === "GET" || method === "HEAD";
+  const net = getNetworkSnapshot();
+
+  const resolvedTimeout =
+    timeoutMs !== undefined
+      ? Math.max(timeoutMs, net.tier === "edge-2g" ? 45_000 : net.tier === "3g" ? 30_000 : timeoutMs)
+      : net.getTimeoutMs;
+  const retries =
+    maxRetries !== undefined
+      ? maxRetries
+      : isIdempotentGet
+        ? net.getRetries
+        : 0;
+
+  let lastErr: any;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const ctrl = typeof AbortController !== "undefined" && !init.signal ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), resolvedTimeout) : null;
+    const t0 = Date.now();
+    try {
+      const res = await fetch(input, ctrl ? { ...init, signal: ctrl.signal } : init);
+      const elapsed = Date.now() - t0;
+      if (isRetryableStatus(res.status) && attempt < retries) {
+        reportNetworkSample(elapsed, false);
+        const retryAfter = Number(res.headers.get("Retry-After") || 0);
+        const delay = retryAfter > 0
+          ? Math.min(retryAfter * 1000, 8000)
+          : Math.min(900 * Math.pow(2, attempt) + Math.round(Math.random() * 400), 6000);
+        await sleep(delay);
+        continue;
+      }
+      reportNetworkSample(elapsed, res.status < 500);
+      return res;
+    } catch (err: any) {
+      const elapsed = Date.now() - t0;
+      reportNetworkSample(elapsed, false);
+      lastErr = err;
+      if (attempt < retries && !init.signal?.aborted) {
+        const delay = Math.min(1000 * Math.pow(2, attempt) + Math.round(Math.random() * 450), 6000);
+        await sleep(delay);
+        continue;
+      }
+      throw err;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
   }
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    return await fetch(input, { ...init, signal: ctrl.signal });
-  } finally {
-    clearTimeout(timer);
-  }
+  throw lastErr || new Error("Request failed");
 }
 
 export interface ApiResponse<T> {
@@ -31,15 +82,15 @@ class ApiClient {
     this.baseUrl = baseUrl;
   }
 
-  // --- Token management ---
+  // --- Token management (safe for private / restricted mobile WebViews) ---
   setToken(token: string) {
-    localStorage.setItem(TOKEN_KEY, token);
+    safeSetItem(TOKEN_KEY, token);
   }
   getToken(): string | null {
-    return localStorage.getItem(TOKEN_KEY);
+    return safeGetItem(TOKEN_KEY);
   }
   clearToken() {
-    localStorage.removeItem(TOKEN_KEY);
+    safeRemoveItem(TOKEN_KEY);
   }
 
   private authHeaders(): Record<string, string> {
@@ -58,7 +109,6 @@ class ApiClient {
       const res = await fetchWithTimeout(
         `${this.baseUrl}${path}`,
         { headers: this.authHeaders(), cache: "no-store" },
-        15000,
       );
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
@@ -77,6 +127,7 @@ class ApiClient {
   // Generic server endpoint call (Bearer-protected) — used for non-table
   // routes.
   async post(path: string, body?: unknown): Promise<{ ok: boolean; data: any }> {
+    const net = getNetworkSnapshot();
     const res = await fetchWithTimeout(
       `${this.baseUrl}${path}`,
       {
@@ -84,7 +135,8 @@ class ApiClient {
         headers: { "Content-Type": "application/json", ...this.authHeaders() },
         body: JSON.stringify(body ?? {}),
       },
-      30000,
+      net.writeTimeoutMs,
+      0,
     );
     const data = await res.json().catch(() => ({}));
     return { ok: res.ok, data };
@@ -92,6 +144,7 @@ class ApiClient {
 
   // --- Auth endpoints (server-side session) ---
   async login(email: string, password: string) {
+    const net = getNetworkSnapshot();
     const res = await fetchWithTimeout(
       `${this.baseUrl}/api/db/auth/login`,
       {
@@ -99,7 +152,8 @@ class ApiClient {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       },
-      20000,
+      net.authTimeoutMs,
+      0,
     );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -127,15 +181,15 @@ class ApiClient {
             ...this.authHeaders(),
           },
         },
-        6000,
+        8000,
+        0,
       );
     } catch { /* safe */ }
     this.clearToken();
   }
 
-  // Validate the stored token against the lightweight auth endpoint (no DB
-  // round-trips — the heavy /api/db/test table sweep took seconds per call).
-  // Network failure or slow mobile handshakes return TRUE (offline resilience):
+  // Validate the stored token against the lightweight auth endpoint.
+  // Network failure or slow mobile handshakes/Render cold starts return TRUE (offline resilience):
   // an unreachable server is not proof of an expired session.
   async validateSession(): Promise<boolean> {
     const token = this.getToken();
@@ -144,7 +198,8 @@ class ApiClient {
       const res = await fetchWithTimeout(
         `${this.baseUrl}/api/db/auth/validate`,
         { headers: this.authHeaders(), cache: "no-store" },
-        6000,
+        getNetworkSnapshot().authTimeoutMs,
+        1,
       );
       // Only treat explicit 401/403 as an expired/invalid session; transient
       // 5xx/429/proxy hiccups must not kick an active user back to /login.
@@ -174,7 +229,8 @@ class ApiClient {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       },
-      30000,
+      getNetworkSnapshot().writeTimeoutMs,
+      0,
     );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { ok: false, emailSent: false, error: body.error || "Shop registration failed" };
@@ -187,7 +243,6 @@ class ApiClient {
     const res = await fetchWithTimeout(
       `${this.baseUrl}/api/db/locations${qs}`,
       { headers: includeAll ? this.authHeaders() : {}, cache: "no-store" },
-      15000,
     );
     const body = await res.json().catch(() => []);
     if (!res.ok || !Array.isArray(body)) return [];
@@ -202,7 +257,8 @@ class ApiClient {
         headers: { "Content-Type": "application/json", ...this.authHeaders() },
         body: JSON.stringify(payload),
       },
-      15000,
+      getNetworkSnapshot().writeTimeoutMs,
+      0,
     );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { location: null, error: body.error || "Failed to add city." };
@@ -217,7 +273,8 @@ class ApiClient {
         headers: { "Content-Type": "application/json", ...this.authHeaders() },
         body: JSON.stringify(payload),
       },
-      15000,
+      getNetworkSnapshot().writeTimeoutMs,
+      0,
     );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { location: null, error: body.error || "Failed to update city." };
@@ -231,7 +288,8 @@ class ApiClient {
         method: "DELETE",
         headers: { ...this.authHeaders() },
       },
-      15000,
+      getNetworkSnapshot().writeTimeoutMs,
+      0,
     );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { success: false, error: body.error || "Failed to delete city." };
@@ -247,7 +305,8 @@ class ApiClient {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, userType }),
       },
-      20000,
+      getNetworkSnapshot().authTimeoutMs,
+      0,
     );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -273,7 +332,8 @@ class ApiClient {
         headers: { "Content-Type": "application/json", ...this.authHeaders() },
         body: JSON.stringify({ currentPassword, newPassword }),
       },
-      20000,
+      getNetworkSnapshot().authTimeoutMs,
+      0,
     );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { ok: false, error: body.error || "Password change failed" };
@@ -289,7 +349,8 @@ class ApiClient {
         headers: { "Content-Type": "application/json", ...this.authHeaders() },
         body: JSON.stringify({ qr_code: qrCode, pin }),
       },
-      15000,
+      getNetworkSnapshot().authTimeoutMs,
+      0,
     );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { valid: false, pinToken: null as string | null, error: body.error || "Incorrect PIN." };
@@ -312,7 +373,8 @@ class ApiClient {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       },
-      20000,
+      getNetworkSnapshot().writeTimeoutMs,
+      0,
     );
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { sale: null as any, error: body.error || "Checkout failed" };
@@ -474,7 +536,8 @@ class QueryBuilder {
           headers,
           body: JSON.stringify(this.body),
         },
-        25000,
+        getNetworkSnapshot().writeTimeoutMs,
+        0,
       );
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: res.statusText }));
@@ -492,7 +555,8 @@ class QueryBuilder {
           headers,
           body: JSON.stringify(this.body),
         },
-        25000,
+        getNetworkSnapshot().writeTimeoutMs,
+        0,
       );
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: res.statusText }));
@@ -514,7 +578,8 @@ class QueryBuilder {
               headers,
               body: JSON.stringify({ ids, data: this.body }),
             },
-            25000,
+            getNetworkSnapshot().writeTimeoutMs,
+            0,
           );
           if (!res.ok) {
             const err = await res.json().catch(() => ({ error: res.statusText }));
@@ -535,7 +600,8 @@ class QueryBuilder {
             headers,
             body: JSON.stringify(this.body),
           },
-          25000,
+          getNetworkSnapshot().writeTimeoutMs,
+          0,
         );
         if (!res.ok) {
           const err = await res.json().catch(() => ({ error: res.statusText }));
@@ -558,7 +624,8 @@ class QueryBuilder {
             headers,
             body: JSON.stringify({ data: this.body, filters }),
           },
-          25000,
+          getNetworkSnapshot().writeTimeoutMs,
+          0,
         );
         if (!res.ok) {
           const err = await res.json().catch(() => ({ error: res.statusText }));
@@ -579,7 +646,8 @@ class QueryBuilder {
             method: "DELETE",
             headers: this.getAuthHeaders(),
           },
-          20000,
+          getNetworkSnapshot().writeTimeoutMs,
+          0,
         );
         if (!res.ok) {
           const err = await res.json().catch(() => ({ error: res.statusText }));
@@ -605,7 +673,7 @@ class QueryBuilder {
     }
 
     // Column projection: keeps heavy fields (base64 logos, contracts) out of
-    // the 2-second polling payloads.
+    // live polling payloads.
     if (this.selectCols && this.selectCols !== "*") {
       params.set("select", this.selectCols);
     }
@@ -634,7 +702,6 @@ class QueryBuilder {
     const res = await fetchWithTimeout(
       url,
       { headers: this.getAuthHeaders(), cache: "no-store" },
-      15000,
     );
     if (!res.ok) {
       // A 304 (Not Modified) is not an error — the browser cache revalidated
@@ -648,7 +715,6 @@ class QueryBuilder {
               headers: { ...this.getAuthHeaders(), "Cache-Control": "no-cache" },
               cache: "reload",
             },
-            15000,
           );
           if (retry.ok) {
             const retryData = await retry.json();
