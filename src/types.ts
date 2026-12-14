@@ -39,11 +39,20 @@ export interface Shop {
   description?: string; // partner business blurb for the join-page carousel
   business_type?: string; // 'retail' | 'restaurant' | 'cafe' | 'hotel' | 'services' | 'other'
   discount_scope?: string; // 'all' | 'drinks' | 'food' | 'rooms' | 'services'
+  location?: string; // Rwandan city/location name
   status?: 'pending' | 'approved' | 'rejected';
   contract?: string;
   rdb_certificate?: string;
   email_verified?: boolean;
   created_at: string;
+}
+
+export interface LocationItem {
+  id: string;
+  name: string;
+  province?: string;
+  is_active?: boolean;
+  created_at?: string;
 }
 
 export interface Product {

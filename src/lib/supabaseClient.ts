@@ -164,6 +164,7 @@ class ApiClient {
     rdb_certificate?: string;
     business_type?: string;
     discount_scope?: string;
+    location?: string;
     description?: string;
   }) {
     const res = await fetchWithTimeout(
@@ -178,6 +179,63 @@ class ApiClient {
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { ok: false, emailSent: false, error: body.error || "Shop registration failed" };
     return { ok: true, emailSent: Boolean(body.emailSent), error: null as string | null };
+  }
+
+  // --- Geolocation / Rwandan Cities ---
+  async getLocations(includeAll = false) {
+    const qs = includeAll ? "?all=true" : "";
+    const res = await fetchWithTimeout(
+      `${this.baseUrl}/api/db/locations${qs}`,
+      { headers: includeAll ? this.authHeaders() : {}, cache: "no-store" },
+      15000,
+    );
+    const body = await res.json().catch(() => []);
+    if (!res.ok || !Array.isArray(body)) return [];
+    return body;
+  }
+
+  async createLocation(payload: { name: string; province?: string; is_active?: boolean }) {
+    const res = await fetchWithTimeout(
+      `${this.baseUrl}/api/db/locations`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...this.authHeaders() },
+        body: JSON.stringify(payload),
+      },
+      15000,
+    );
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return { location: null, error: body.error || "Failed to add city." };
+    return { location: body, error: null as string | null };
+  }
+
+  async updateLocation(id: string, payload: { name?: string; province?: string; is_active?: boolean }) {
+    const res = await fetchWithTimeout(
+      `${this.baseUrl}/api/db/locations/${encodeURIComponent(id)}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...this.authHeaders() },
+        body: JSON.stringify(payload),
+      },
+      15000,
+    );
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return { location: null, error: body.error || "Failed to update city." };
+    return { location: body, error: null as string | null };
+  }
+
+  async deleteLocation(id: string) {
+    const res = await fetchWithTimeout(
+      `${this.baseUrl}/api/db/locations/${encodeURIComponent(id)}`,
+      {
+        method: "DELETE",
+        headers: { ...this.authHeaders() },
+      },
+      15000,
+    );
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return { success: false, error: body.error || "Failed to delete city." };
+    return { success: true, error: null as string | null };
   }
 
   // --- Public resend signup verification OTP (server-side only) ---

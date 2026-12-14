@@ -204,6 +204,7 @@ function AppContent() {
             <Route path="/partners" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />
             <Route path="/customers" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />
             <Route path="/referrers" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />
+            <Route path="/geolocation" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />
             <Route path="/reports" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />
             <Route path="/customize" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />
             <Route path="/payments" element={<AdminDashboard onCustomizationChange={loadBranding} onLogout={handleLogout} onReady={handleDashboardReady} />} />

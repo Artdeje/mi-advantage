@@ -11,7 +11,8 @@ import {
   DISCOUNT_SCOPE_LABELS,
 } from "../lib/supabase";
 import { getSupabase } from "../lib/supabaseClient";
-import { Shop, Customer, Sale, AuditLog, Customization, Admin } from "../types";
+import { Shop, Customer, Sale, AuditLog, Customization, Admin, LocationItem } from "../types";
+import { RWANDA_CITIES, RWANDA_PROVINCES, findRwandaProvince } from "../lib/rwandaCities";
 import {
   Plus,
   Edit,
@@ -55,6 +56,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Menu,
+  MapPin,
   X,
 } from "./AdminIcons";
 import { Banknote, Smartphone, ArrowLeft, Phone } from "lucide-react";
@@ -163,6 +165,7 @@ const SHOP_KEY_FIELDS: (keyof Shop)[] = [
   "status",
   "business_type",
   "discount_scope",
+  "location",
   "profile_picture",
   "description",
 ];
@@ -277,6 +280,7 @@ export default function AdminDashboard({
     if (path.includes("/partners")) return "shops";
     if (path.includes("/customers")) return "qrs";
     if (path.includes("/referrers")) return "referrers";
+    if (path.includes("/geolocation")) return "geolocation";
     if (path.includes("/reports")) return "reports";
     if (path.includes("/customize")) return "customization";
     if (path.includes("/payments")) return "payments";
@@ -290,6 +294,7 @@ export default function AdminDashboard({
     | "shops"
     | "qrs"
     | "referrers"
+    | "geolocation"
     | "reports"
     | "customization"
     | "payments"
@@ -302,12 +307,28 @@ export default function AdminDashboard({
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
   const [logs, setLogs] = useState<AuditLog[]>([]);
+  const [locations, setLocations] = useState<LocationItem[]>([]);
   const [customization, setCustomization] = useState<Customization | null>(
     null,
   );
   const [adminsList, setAdminsList] = useState<Admin[]>([]);
   const [currentAdminRole, setCurrentAdminRole] = useState<'super_admin' | 'admin' | 'manager'>('admin');
   const [initialLoading, setInitialLoading] = useState(true);
+
+  // Geolocation CRUD Form states (modal protected)
+  const [geoModalOpen, setGeoModalOpen] = useState(false);
+  const [isEditingLocation, setIsEditingLocation] = useState<string | null>(null);
+  const [geoCityChoice, setGeoCityChoice] = useState<string>(RWANDA_CITIES[0]?.name || "Kigali");
+  const [geoCustomName, setGeoCustomName] = useState("");
+  const [geoProvince, setGeoProvince] = useState<string>(RWANDA_CITIES[0]?.province || "Kigali City");
+  const [geoIsActive, setGeoIsActive] = useState(true);
+  const [geoMsg, setGeoMsg] = useState("");
+  const [geoListMsg, setGeoListMsg] = useState("");
+  const [geoSaving, setGeoSaving] = useState(false);
+
+  // Analytics Location Card Usage Performance Modal
+  const [locationPerfModalOpen, setLocationPerfModalOpen] = useState(false);
+  const [focusedLocationName, setFocusedLocationName] = useState<string | null>(null);
 
   // Admin Account CRUD Form state (hidden modal unless Add/Edit is triggered)
   const [adminModalOpen, setAdminModalOpen] = useState(false);
@@ -331,6 +352,7 @@ export default function AdminDashboard({
   const [shopDescription, setShopDescription] = useState("");
   const [shopBusinessType, setShopBusinessType] = useState("retail");
   const [shopDiscountScope, setShopDiscountScope] = useState("all");
+  const [shopLocation, setShopLocation] = useState("");
   const [shopPassword, setShopPassword] = useState("");
   const [shopMsg, setShopMsg] = useState("");
 
@@ -494,6 +516,7 @@ export default function AdminDashboard({
         db.getAuditLogs(),
         db.getCustomization(),
         db.getAdmins(),
+        db.getLocations(true),
       ]),
       getSupabase().validateSession(),
     ]);
@@ -509,6 +532,7 @@ export default function AdminDashboard({
     setSales(val(settled[2], []));
     setLogs(val(settled[3], []));
     setAdminsList(val(settled[5], []));
+    setLocations(val(settled[6], []));
 
     const currentCust = custList ?? ({} as Customization);
     setCustomization(custList);
@@ -607,20 +631,45 @@ export default function AdminDashboard({
       );
     };
 
+    const mergeLocations = (incoming: LocationItem[]) => {
+      setLocations((prev) =>
+        JSON.stringify(prev) === JSON.stringify(incoming) ? prev : incoming,
+      );
+    };
+
     if (activeTab === "analytics") {
-      const [salesR, custR, shopR] = await Promise.allSettled([
+      const [salesR, custR, shopR, locR] = await Promise.allSettled([
         db.getSales(),
         db.getCustomersLite(),
         db.getShopsLite(),
+        db.getLocations(true),
       ]);
       if (salesR.status === "fulfilled") mergeSales(salesR.value);
       if (custR.status === "fulfilled") mergeCustomers(custR.value);
       if (shopR.status === "fulfilled") mergeShops(shopR.value);
+      if (locR.status === "fulfilled") mergeLocations(locR.value);
       return;
     }
 
     if (activeTab === "shops") {
-      mergeShops(await db.getShopsLite());
+      const [shopR, locR] = await Promise.allSettled([
+        db.getShopsLite(),
+        db.getLocations(true),
+      ]);
+      if (shopR.status === "fulfilled") mergeShops(shopR.value);
+      if (locR.status === "fulfilled") mergeLocations(locR.value);
+      return;
+    }
+
+    if (activeTab === "geolocation") {
+      const [locR, shopR, salesR] = await Promise.allSettled([
+        db.getLocations(true),
+        db.getShopsLite(),
+        db.getSales(),
+      ]);
+      if (locR.status === "fulfilled") mergeLocations(locR.value);
+      if (shopR.status === "fulfilled") mergeShops(shopR.value);
+      if (salesR.status === "fulfilled") mergeSales(salesR.value);
       return;
     }
 
@@ -710,6 +759,7 @@ export default function AdminDashboard({
           description: shopDescription.trim(),
           business_type: shopBusinessType,
           discount_scope: shopDiscountScope,
+          location: shopLocation.trim(),
           ...(shopPassword ? { password: shopPassword } : {}),
         });
         if (error) {
@@ -733,6 +783,7 @@ export default function AdminDashboard({
           shopDescription,
           shopBusinessType,
           shopDiscountScope,
+          shopLocation,
         );
         if (error) {
           setShopMsg(error);
@@ -756,6 +807,7 @@ export default function AdminDashboard({
     setShopDescription("");
     setShopBusinessType("retail");
     setShopDiscountScope("all");
+    setShopLocation("");
     setShopModalOpen(false);
   };
 
@@ -768,6 +820,7 @@ export default function AdminDashboard({
     setShopDescription(shop.description || "");
     setShopBusinessType(shop.business_type || "retail");
     setShopDiscountScope(shop.discount_scope || "all");
+    setShopLocation(shop.location || "");
     setShopModalOpen(true);
   };
 
@@ -780,6 +833,115 @@ export default function AdminDashboard({
       await db.deleteShop(id);
       await loadData();
       flashShopListMsg("Partner shop deleted.");
+    }
+  };
+
+  // --- Geolocation CRUD (Rwandan Cities) ---
+  const flashGeoListMsg = (msg: string) => {
+    setGeoListMsg(msg);
+    setTimeout(() => setGeoListMsg(""), 5000);
+  };
+
+  const resetGeoForm = () => {
+    setIsEditingLocation(null);
+    const firstUnused = RWANDA_CITIES.find(
+      (c) => !locations.some((l) => l.name.toLowerCase() === c.name.toLowerCase()),
+    );
+    const fallback = firstUnused || RWANDA_CITIES[0];
+    setGeoCityChoice(fallback ? fallback.name : "__custom__");
+    setGeoCustomName("");
+    setGeoProvince(fallback?.province || "Kigali City");
+    setGeoIsActive(true);
+    setGeoMsg("");
+    setGeoModalOpen(false);
+  };
+
+  const openAddLocationModal = () => {
+    resetGeoForm();
+    setGeoModalOpen(true);
+  };
+
+  const openEditLocationModal = (loc: LocationItem) => {
+    setIsEditingLocation(loc.id);
+    const preset = RWANDA_CITIES.find(
+      (c) => c.name.toLowerCase() === loc.name.trim().toLowerCase(),
+    );
+    if (preset) {
+      setGeoCityChoice(preset.name);
+      setGeoCustomName("");
+      setGeoProvince(loc.province || preset.province);
+    } else {
+      setGeoCityChoice("__custom__");
+      setGeoCustomName(loc.name);
+      setGeoProvince(loc.province || findRwandaProvince(loc.name) || "");
+    }
+    setGeoIsActive(loc.is_active !== false);
+    setGeoMsg("");
+    setGeoModalOpen(true);
+  };
+
+  const handleGeoCityChoiceChange = (val: string) => {
+    setGeoCityChoice(val);
+    if (val === "__custom__") {
+      return;
+    }
+    const prov = findRwandaProvince(val);
+    if (prov) setGeoProvince(prov);
+  };
+
+  const handleSaveLocation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cityName = (geoCityChoice === "__custom__" ? geoCustomName : geoCityChoice).trim();
+    if (!cityName) {
+      setGeoMsg("City name is required.");
+      return;
+    }
+    setGeoMsg("");
+    setGeoSaving(true);
+    try {
+      if (isEditingLocation) {
+        const { error } = await db.updateLocation(isEditingLocation, {
+          name: cityName,
+          province: geoProvince.trim(),
+          is_active: geoIsActive,
+        });
+        if (error) {
+          setGeoMsg(error);
+        } else {
+          resetGeoForm();
+          setLocations(await db.getLocations(true));
+          await loadData();
+          flashGeoListMsg(`Updated ${cityName}.`);
+        }
+      } else {
+        const { error } = await db.createLocation({
+          name: cityName,
+          province: geoProvince.trim(),
+          is_active: geoIsActive,
+        });
+        if (error) {
+          setGeoMsg(error);
+        } else {
+          resetGeoForm();
+          setLocations(await db.getLocations(true));
+          flashGeoListMsg(`Added ${cityName}.`);
+        }
+      }
+    } catch {
+      setGeoMsg("Failed to save city.");
+    } finally {
+      setGeoSaving(false);
+    }
+  };
+
+  const handleDeleteLocationClick = async (loc: LocationItem) => {
+    if (!confirm(`Delete city "${loc.name}"?`)) return;
+    const { success, error } = await db.deleteLocation(loc.id);
+    if (success) {
+      setLocations(await db.getLocations(true));
+      flashGeoListMsg(`Deleted ${loc.name}.`);
+    } else if (error) {
+      flashGeoListMsg(error);
     }
   };
 
@@ -2098,6 +2260,166 @@ export default function AdminDashboard({
 
   const histogramData = getSalesHistogram();
 
+  // 7. Location & Top 5 Well-Performing Locations (card usage performance)
+  const locationPerformance = (() => {
+    const map = new Map<
+      string,
+      {
+        name: string;
+        province: string;
+        isActive: boolean;
+        scans: number;
+        uniqueCardIds: Set<string>;
+        discounts: number;
+        revenue: number;
+        gross: number;
+        shops: Array<{
+          id: string;
+          shop_name: string;
+          discount_percent: number;
+          status: string;
+          scans: number;
+          uniqueCards: number;
+          discounts: number;
+          revenue: number;
+          gross: number;
+        }>;
+      }
+    >();
+
+    const canonicalName = new Map<string, string>();
+    const locMeta = new Map<string, LocationItem>();
+    locations.forEach((loc) => {
+      const key = loc.name.trim().toLowerCase();
+      if (!key) return;
+      canonicalName.set(key, loc.name.trim());
+      locMeta.set(key, loc);
+      map.set(key, {
+        name: loc.name.trim(),
+        province: loc.province || findRwandaProvince(loc.name),
+        isActive: loc.is_active !== false,
+        scans: 0,
+        uniqueCardIds: new Set<string>(),
+        discounts: 0,
+        revenue: 0,
+        gross: 0,
+        shops: [],
+      });
+    });
+
+    // Index sales by shop_id
+    const salesByShop = new Map<
+      string,
+      {
+        scans: number;
+        cards: Set<string>;
+        discounts: number;
+        revenue: number;
+        gross: number;
+      }
+    >();
+    sales.forEach((s) => {
+      const sid = s.shop_id || "";
+      if (!sid) return;
+      let bucket = salesByShop.get(sid);
+      if (!bucket) {
+        bucket = { scans: 0, cards: new Set<string>(), discounts: 0, revenue: 0, gross: 0 };
+        salesByShop.set(sid, bucket);
+      }
+      bucket.scans += 1;
+      const cardKey = (s.customer_id || s.customer_name || "").trim();
+      if (cardKey) bucket.cards.add(cardKey);
+      bucket.discounts += Number(s.discount_applied) || 0;
+      bucket.revenue += Number(s.final_amount) || 0;
+      bucket.gross += Number(s.amount_before_discount) || 0;
+    });
+
+    shops.forEach((shop) => {
+      const rawLoc = (shop.location || "").trim();
+      const key = rawLoc ? rawLoc.toLowerCase() : "__unassigned__";
+      const displayName = rawLoc ? (canonicalName.get(key) || rawLoc) : "Unassigned";
+      let entry = map.get(key);
+      if (!entry) {
+        const meta = locMeta.get(key);
+        entry = {
+          name: displayName,
+          province: meta?.province || (rawLoc ? findRwandaProvince(displayName) : ""),
+          isActive: meta ? meta.is_active !== false : true,
+          scans: 0,
+          uniqueCardIds: new Set<string>(),
+          discounts: 0,
+          revenue: 0,
+          gross: 0,
+          shops: [],
+        };
+        map.set(key, entry);
+      }
+      const stat = salesByShop.get(shop.id);
+      const scans = stat?.scans || 0;
+      const uniqueCards = stat?.cards.size || 0;
+      const discounts = stat?.discounts || 0;
+      const revenue = stat?.revenue || 0;
+      const gross = stat?.gross || 0;
+
+      entry.scans += scans;
+      stat?.cards.forEach((c) => entry!.uniqueCardIds.add(c));
+      entry.discounts += discounts;
+      entry.revenue += revenue;
+      entry.gross += gross;
+      entry.shops.push({
+        id: shop.id,
+        shop_name: shop.shop_name,
+        discount_percent: shop.discount_percent,
+        status: shop.status || "approved",
+        scans,
+        uniqueCards,
+        discounts,
+        revenue,
+        gross,
+      });
+    });
+
+    return Array.from(map.values())
+      .map((item) => ({
+        name: item.name,
+        province: item.province,
+        isActive: item.isActive,
+        shopsCount: item.shops.length,
+        scans: item.scans,
+        uniqueCards: item.uniqueCardIds.size,
+        discounts: item.discounts,
+        revenue: item.revenue,
+        gross: item.gross,
+        shops: [...item.shops].sort(
+          (a, b) => b.scans - a.scans || b.revenue - a.revenue || a.shop_name.localeCompare(b.shop_name),
+        ),
+      }))
+      .sort((a, b) => {
+        if (a.name === "Unassigned" && b.name !== "Unassigned") return 1;
+        if (b.name === "Unassigned" && a.name !== "Unassigned") return -1;
+        return (
+          b.scans - a.scans ||
+          b.revenue - a.revenue ||
+          b.shopsCount - a.shopsCount ||
+          a.name.localeCompare(b.name)
+        );
+      });
+  })();
+
+  const top5LocationPieData = locationPerformance
+    .filter((l) => l.name !== "Unassigned" && l.scans > 0)
+    .slice(0, 5)
+    .map((l) => ({
+      name: l.name,
+      value: l.scans,
+      revenue: l.revenue,
+      discounts: l.discounts,
+      uniqueCards: l.uniqueCards,
+      shopsCount: l.shopsCount,
+    }));
+
+  const configuredLocationCount = locations.filter((l) => l.is_active !== false).length;
+
   // Current logged in administrator role for super-admin gating
   const activeAdminRole = db.currentUser?.admin_role || "admin";
   const isSuperAdmin = activeAdminRole === "super_admin";
@@ -2110,6 +2432,7 @@ export default function AdminDashboard({
       { id: "shops", label: "Partners", icon: Store },
       { id: "qrs", label: "QR Cards", icon: QrCode },
       { id: "referrers", label: "Referrers", icon: Users },
+      { id: "geolocation", label: "Geolocation", icon: MapPin },
       { id: "reports", label: "Reports PDF", icon: FileText },
       { id: "customization", label: "Branding", icon: Palette },
       { id: "payments", label: "Payments", icon: Wallet },
@@ -2133,6 +2456,7 @@ export default function AdminDashboard({
     shops: "/partners",
     qrs: "/customers",
     referrers: "/referrers",
+    geolocation: "/geolocation",
     reports: "/reports",
     customization: "/customize",
     payments: "/payments",
@@ -2156,6 +2480,7 @@ export default function AdminDashboard({
 
   // All pages not shown in the 4 primary mobile bottom-bar buttons
   const tabHints: Record<string, string> = {
+    geolocation: "Rwandan cities",
     reports: "Sales ledger & PDF",
     customization: "Logos, colors & copy",
     payments: "APIs, revenue & reports",
@@ -2233,7 +2558,7 @@ export default function AdminDashboard({
   const adminLive = useLiveRefresh(refreshLive, {
     intervalMs: 2000,
     enabled: activeTab !== "customization" && activeTab !== "payments",
-    pause: shopModalOpen || cardModalOpen || adminModalOpen || smtpModalOpen || !!qrModalShop,
+    pause: shopModalOpen || cardModalOpen || adminModalOpen || smtpModalOpen || geoModalOpen || locationPerfModalOpen || !!qrModalShop,
   });
 
   // Give every shop missing a guest-scan QR a valid unique one.
@@ -2668,6 +2993,34 @@ export default function AdminDashboard({
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                    Location
+                  </label>
+                  <select
+                    id="shop-modal-location"
+                    value={shopLocation}
+                    onChange={(e) => setShopLocation(e.target.value)}
+                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"
+                  >
+                    <option value="">
+                      {locations.length > 0 ? "Select City / Location" : "No cities added yet"}
+                    </option>
+                    {shopLocation &&
+                      !locations.some(
+                        (l) => l.name.toLowerCase() === shopLocation.trim().toLowerCase(),
+                      ) && <option value={shopLocation}>{shopLocation}</option>}
+                    {locations
+                      .filter((l) => l.is_active !== false || l.name.toLowerCase() === shopLocation.trim().toLowerCase())
+                      .map((loc) => (
+                        <option key={loc.id} value={loc.name}>
+                          {loc.name}
+                          {loc.province ? ` — ${loc.province}` : ""}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
                     Shop Password{" "}
                     {isEditingShop && "(Leave blank to keep same)"}
                   </label>
@@ -2771,6 +3124,12 @@ export default function AdminDashboard({
                              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate mt-0.5">
                                {shop.email}
                              </p>
+                             {shop.location && (
+                               <span className="inline-flex items-center gap-1 mt-1 text-[10px] font-bold text-cyan-700 dark:text-cyan-300">
+                                 <MapPin className="w-3 h-3" />
+                                 {shop.location}
+                               </span>
+                             )}
                            </div>
                            <div className="flex items-center gap-1.5 shrink-0">
                              <span className="bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 rounded-full text-[10px] font-bold">
@@ -2876,6 +3235,7 @@ export default function AdminDashboard({
                    <thead>
                      <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 uppercase tracking-wider text-[10px]">
                        <th className="p-3 text-left">Shop Name</th>
+                       <th className="p-3 text-left">Location</th>
                        <th className="p-3 text-left">Email</th>
                        <th className="p-3 text-left">Discount</th>
                        <th className="p-3 text-left">Shop QR</th>
@@ -2886,10 +3246,20 @@ export default function AdminDashboard({
                    </thead>
                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200 font-semibold">
                       {shops.filter((s) => s.status !== "pending").length === 0 ? (
-                        <tr><td colSpan={7} className="p-8 text-center text-slate-400">No shops registered yet.</td></tr>
+                        <tr><td colSpan={8} className="p-8 text-center text-slate-400">No shops registered yet.</td></tr>
                       ) : shops.filter((s) => s.status !== "pending").map((shop) => (
                        <tr key={shop.id} className="hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
                          <td className="p-3 font-bold text-slate-800 dark:text-slate-100">{shop.shop_name}</td>
+                         <td className="p-3">
+                           {shop.location ? (
+                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-50 dark:bg-cyan-950/50 text-cyan-700 dark:text-cyan-300 border border-cyan-100 dark:border-cyan-900 text-[10px] font-bold">
+                               <MapPin className="w-3 h-3" />
+                               {shop.location}
+                             </span>
+                           ) : (
+                             <span className="text-slate-400">—</span>
+                           )}
+                         </td>
                          <td className="p-3 text-slate-600 dark:text-slate-300">{shop.email}</td>
                          <td className="p-3"><span className="bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-100 dark:border-emerald-900 px-2 py-0.5 rounded-full text-[10px] font-bold">{shop.discount_percent}%</span></td>
                          <td className="p-3">
@@ -2948,7 +3318,7 @@ export default function AdminDashboard({
           <div className="space-y-6" id="admin-analytics-dashboard">
 
             {/* REAL-TIME KPI SUMMARY CARDS */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
                 <div className="flex items-center gap-2 mb-2">
                   <div className="p-2 bg-emerald-50 dark:bg-emerald-950/50 rounded-lg"><DollarSign className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /></div>
@@ -2984,6 +3354,22 @@ export default function AdminDashboard({
                 <span className="text-[10px] text-slate-500 dark:text-slate-400 block uppercase tracking-wider font-semibold">Partners</span>
                 <span className="text-lg font-bold text-slate-800 dark:text-slate-100">{shops.length} Active</span>
               </div>
+              <button
+                type="button"
+                id="analytics-locations-kpi-card"
+                onClick={() => {
+                  setFocusedLocationName(null);
+                  setLocationPerfModalOpen(true);
+                }}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-cyan-400 dark:hover:border-cyan-600 rounded-2xl p-4 shadow-sm text-left transition-all cursor-pointer group"
+              >
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="p-2 bg-cyan-50 dark:bg-cyan-950/50 rounded-lg"><MapPin className="w-4 h-4 text-cyan-600 dark:text-cyan-400" /></div>
+                  <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-cyan-600 transition-colors" />
+                </div>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 block uppercase tracking-wider font-semibold">Locations</span>
+                <span className="text-lg font-bold text-slate-800 dark:text-slate-100">{configuredLocationCount} Cities</span>
+              </button>
             </div>
 
             {/* REFERRAL PROGRAM WORK METRICS (VISIBLE TO ADMIN & MANAGER) */}
@@ -3031,8 +3417,8 @@ export default function AdminDashboard({
               </div>
             </div>
 
-            {/* MIDDLE ROW: Market Share + Histogram + Leaderboard */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {/* MIDDLE ROW: Market Share + Top 5 Locations Pie + Histogram + Leaderboard */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-6">
                 <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider mb-4">Market Share</h3>
                 <div className="h-56 w-full text-[10px] flex items-center justify-center">
@@ -3058,6 +3444,78 @@ export default function AdminDashboard({
                   ))}
                 </div>
               </div>
+
+              <div
+                id="analytics-top-locations-card"
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  setFocusedLocationName(null);
+                  setLocationPerfModalOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setFocusedLocationName(null);
+                    setLocationPerfModalOpen(true);
+                  }
+                }}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-cyan-400 dark:hover:border-cyan-600 rounded-2xl shadow-sm p-6 cursor-pointer transition-all group"
+              >
+                <div className="flex items-center justify-between gap-2 mb-4">
+                  <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider flex items-center gap-2">
+                    <MapPin className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
+                    <span>Top 5 Locations</span>
+                  </h3>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-cyan-50 dark:bg-cyan-950/50 text-cyan-700 dark:text-cyan-300 border border-cyan-200/80 dark:border-cyan-900 text-[10px] font-bold uppercase tracking-wider group-hover:bg-cyan-100 dark:group-hover:bg-cyan-900/60 transition-colors">
+                    <span>View All ({locationPerformance.length})</span>
+                    <ChevronRight className="w-3 h-3" />
+                  </span>
+                </div>
+                <div className="h-56 w-full text-[10px] flex items-center justify-center">
+                  {top5LocationPieData.length === 0 ? (
+                    <div className="text-slate-400 font-semibold text-xs">No location card usage yet.</div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={top5LocationPieData}
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={50}
+                          outerRadius={75}
+                          paddingAngle={3}
+                          dataKey="value"
+                          onClick={(entry: any, _idx: number, e: any) => {
+                            e?.stopPropagation?.();
+                            setFocusedLocationName(entry?.name || null);
+                            setLocationPerfModalOpen(true);
+                          }}
+                        >
+                          {top5LocationPieData.map((entry, index) => (
+                            <Cell key={entry.name} fill={COLORS[index % COLORS.length]} className="cursor-pointer" />
+                          ))}
+                        </Pie>
+                        <Tooltip
+                          formatter={(val: any, _name: any, props: any) => [
+                            `${Number(val).toLocaleString()} scans • ${Number(props?.payload?.revenue || 0).toLocaleString()} RWF`,
+                            props?.payload?.name || "Location",
+                          ]}
+                        />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  )}
+                </div>
+                <div className="mt-4 flex flex-wrap gap-2.5 justify-center max-h-24 overflow-y-auto pr-1">
+                  {top5LocationPieData.map((item, index) => (
+                    <div key={item.name} className="flex items-center gap-1.5 text-[10px] text-slate-600 dark:text-slate-300 font-semibold">
+                      <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: COLORS[index % COLORS.length] }} />
+                      <span className="truncate max-w-[100px]">{item.name} ({item.value})</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm p-6">
                 <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider mb-3">Price Range Distribution</h3>
                 <div className="h-64 w-full text-xs font-semibold">
@@ -3102,6 +3560,192 @@ export default function AdminDashboard({
                     </div>
                   ))}
                 </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* --- TAB: GEOLOCATION (RWANDAN CITIES) --- */}
+        {activeTab === "geolocation" && (
+          <div className="space-y-6" id="admin-geolocation-management">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-sm p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 bg-cyan-50 dark:bg-cyan-950/50 rounded-xl border border-cyan-100 dark:border-cyan-900">
+                    <MapPin className="w-5 h-5 text-cyan-600 dark:text-cyan-400" />
+                  </div>
+                  <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">
+                    Geolocation
+                  </h3>
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-cyan-50 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-300 border border-cyan-200/80 dark:border-cyan-900">
+                    {locations.length} Cities
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  id="add-city-btn"
+                  onClick={openAddLocationModal}
+                  className="px-3.5 py-2 bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold uppercase tracking-wider cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add City</span>
+                </button>
+              </div>
+
+              {geoListMsg && (
+                <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/50 p-2.5 rounded-xl border border-emerald-100 dark:border-emerald-900 mb-4">
+                  {geoListMsg}
+                </div>
+              )}
+
+              {/* MOBILE GEOLOCATION CARDS */}
+              <div className="md:hidden space-y-3">
+                {locations.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-400 font-semibold rounded-xl border border-slate-200 dark:border-slate-800">
+                    No cities added yet.
+                  </div>
+                ) : (
+                  locations.map((loc) => {
+                    const perf = locationPerformance.find(
+                      (p) => p.name.toLowerCase() === loc.name.trim().toLowerCase(),
+                    );
+                    const shopCount = perf?.shopsCount || 0;
+                    const scansCount = perf?.scans || 0;
+                    return (
+                      <div
+                        key={loc.id}
+                        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-3.5 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-sm font-bold text-slate-800 dark:text-slate-100 block truncate">
+                              {loc.name}
+                            </span>
+                            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mt-0.5">
+                              {loc.province || findRwandaProvince(loc.name) || "Rwanda"}
+                            </span>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                              loc.is_active !== false
+                                ? "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
+                                : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700"
+                            }`}
+                          >
+                            {loc.is_active !== false ? "Active" : "Inactive"}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 text-xs">
+                          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-3 py-2">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Shops</span>
+                            <span className="font-bold text-slate-800 dark:text-slate-100">{shopCount}</span>
+                          </div>
+                          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-3 py-2">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Card Scans</span>
+                            <span className="font-bold text-cyan-700 dark:text-cyan-300">{scansCount}</span>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditLocationModal(loc)}
+                            className="py-2 px-3 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Edit className="w-3.5 h-3.5" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteLocationClick(loc)}
+                            className="py-2 px-3 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 border border-red-200 dark:border-red-900 rounded-xl text-xs font-bold text-red-600 dark:text-red-400 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* DESKTOP GEOLOCATION TABLE */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 uppercase tracking-wider text-[10px]">
+                      <th className="p-3 text-left">City</th>
+                      <th className="p-3 text-left">Province</th>
+                      <th className="p-3 text-left">Shops</th>
+                      <th className="p-3 text-left">Card Scans</th>
+                      <th className="p-3 text-left">Status</th>
+                      <th className="p-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-200 font-semibold">
+                    {locations.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="p-8 text-center text-slate-400">
+                          No cities added yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      locations.map((loc) => {
+                        const perf = locationPerformance.find(
+                          (p) => p.name.toLowerCase() === loc.name.trim().toLowerCase(),
+                        );
+                        const shopCount = perf?.shopsCount || 0;
+                        const scansCount = perf?.scans || 0;
+                        return (
+                          <tr key={loc.id} className="hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
+                            <td className="p-3 font-bold text-slate-800 dark:text-slate-100">
+                              <span className="inline-flex items-center gap-1.5">
+                                <MapPin className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
+                                {loc.name}
+                              </span>
+                            </td>
+                            <td className="p-3 text-slate-600 dark:text-slate-300">
+                              {loc.province || findRwandaProvince(loc.name) || "Rwanda"}
+                            </td>
+                            <td className="p-3">{shopCount}</td>
+                            <td className="p-3 font-bold text-cyan-700 dark:text-cyan-300">{scansCount}</td>
+                            <td className="p-3">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                  loc.is_active !== false
+                                    ? "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300"
+                                    : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400"
+                                }`}
+                              >
+                                {loc.is_active !== false ? "Active" : "Inactive"}
+                              </span>
+                            </td>
+                            <td className="p-3 text-right">
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditLocationModal(loc)}
+                                  className="p-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded text-slate-600 dark:text-slate-300 cursor-pointer"
+                                  title="Edit"
+                                >
+                                  <Edit className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteLocationClick(loc)}
+                                  className="p-1.5 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/40 rounded text-red-600 dark:text-red-400 cursor-pointer"
+                                  title="Delete"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>
@@ -5453,6 +6097,284 @@ export default function AdminDashboard({
                 </div>
               </div>
               <iframe src={pdfPreviewUrl} className="flex-1 w-full border-0" title="PDF Preview" />
+            </div>
+          </div>
+        )}
+
+        {/* GEOLOCATION ADD / EDIT CITY MODAL */}
+        {geoModalOpen && (
+          <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+            <div
+              id="geolocation-modal"
+              role="dialog"
+              aria-modal="true"
+              className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto shadow-2xl p-6 relative"
+            >
+              <button
+                type="button"
+                onClick={resetGeoForm}
+                aria-label="Close"
+                className="absolute top-4 right-4 p-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-500 dark:text-slate-400 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider flex items-center gap-2">
+                <MapPin className="w-5 h-5 text-cyan-600 dark:text-cyan-400" />
+                <span>{isEditingLocation ? "Edit City" : "Add City"}</span>
+              </h3>
+
+              <form onSubmit={handleSaveLocation} className="space-y-4 mt-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                    Rwandan City / District
+                  </label>
+                  <select
+                    id="geo-city-select"
+                    value={geoCityChoice}
+                    onChange={(e) => handleGeoCityChoiceChange(e.target.value)}
+                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
+                  >
+                    {RWANDA_PROVINCES.map((prov) => (
+                      <optgroup key={prov} label={prov}>
+                        {RWANDA_CITIES.filter((c) => c.province === prov).map((city) => {
+                          const alreadyAdded =
+                            !isEditingLocation &&
+                            locations.some((l) => l.name.toLowerCase() === city.name.toLowerCase());
+                          return (
+                            <option key={city.name} value={city.name} disabled={alreadyAdded}>
+                              {city.name}
+                              {alreadyAdded ? " (Added)" : ""}
+                            </option>
+                          );
+                        })}
+                      </optgroup>
+                    ))}
+                    <option value="__custom__">Other City</option>
+                  </select>
+                </div>
+
+                {geoCityChoice === "__custom__" && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                      City Name
+                    </label>
+                    <input
+                      id="geo-custom-name"
+                      type="text"
+                      required
+                      placeholder="Enter city name"
+                      value={geoCustomName}
+                      onChange={(e) => setGeoCustomName(e.target.value)}
+                      className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                    Province
+                  </label>
+                  <select
+                    id="geo-province-select"
+                    value={geoProvince}
+                    onChange={(e) => setGeoProvince(e.target.value)}
+                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
+                  >
+                    <option value="">Select Province</option>
+                    {RWANDA_PROVINCES.map((prov) => (
+                      <option key={prov} value={prov}>
+                        {prov}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {isEditingLocation && (
+                  <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={geoIsActive}
+                      onChange={(e) => setGeoIsActive(e.target.checked)}
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>Active in shop signup &amp; forms</span>
+                  </label>
+                )}
+
+                {geoMsg && (
+                  <div className="text-xs text-center font-semibold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 p-2.5 rounded-xl border border-red-100 dark:border-red-900">
+                    {geoMsg}
+                  </div>
+                )}
+
+                <div className="flex gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={resetGeoForm}
+                    className="px-4 py-2.5 border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-semibold uppercase tracking-wide cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={geoSaving}
+                    className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold uppercase tracking-wider shadow-sm cursor-pointer"
+                  >
+                    {geoSaving ? "Saving..." : isEditingLocation ? "Save Changes" : "Add City"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* FULL LOCATIONS & SHOPS CARD USAGE PERFORMANCE MODAL */}
+        {locationPerfModalOpen && (
+          <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+            <div
+              id="location-performance-modal"
+              role="dialog"
+              aria-modal="true"
+              className="bg-white dark:bg-slate-900 rounded-2xl max-w-4xl w-full max-h-[90vh] shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 p-5 border-b border-slate-200 dark:border-slate-800">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="p-2 bg-cyan-50 dark:bg-cyan-950/50 rounded-xl border border-cyan-100 dark:border-cyan-900">
+                    <MapPin className="w-5 h-5 text-cyan-600 dark:text-cyan-400" />
+                  </div>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">
+                    Locations &amp; Card Usage Performance
+                  </h3>
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-cyan-50 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-300 border border-cyan-200/80 dark:border-cyan-900">
+                    {locationPerformance.length} Locations
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-900">
+                    {sales.length} Scans
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {focusedLocationName && (
+                    <button
+                      type="button"
+                      onClick={() => setFocusedLocationName(null)}
+                      className="px-3 py-1.5 bg-cyan-50 dark:bg-cyan-950/50 hover:bg-cyan-100 border border-cyan-200 dark:border-cyan-900 text-cyan-700 dark:text-cyan-300 rounded-lg text-xs font-bold cursor-pointer"
+                    >
+                      Show All ({locationPerformance.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocationPerfModalOpen(false);
+                      setFocusedLocationName(null);
+                    }}
+                    aria-label="Close"
+                    className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-500 dark:text-slate-400 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4">
+                {(() => {
+                  const visibleLocations = focusedLocationName
+                    ? locationPerformance.filter(
+                        (l) => l.name.toLowerCase() === focusedLocationName.toLowerCase(),
+                      )
+                    : locationPerformance;
+
+                  if (visibleLocations.length === 0) {
+                    return (
+                      <div className="p-10 text-center text-xs font-semibold text-slate-400 border border-slate-200 dark:border-slate-800 rounded-2xl">
+                        No locations available.
+                      </div>
+                    );
+                  }
+
+                  return visibleLocations.map((loc, idx) => (
+                    <div
+                      key={loc.name}
+                      className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 overflow-hidden"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-6 h-6 rounded-full bg-cyan-50 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-900 flex items-center justify-center text-[11px] font-bold shrink-0">
+                            {idx + 1}
+                          </span>
+                          <span className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
+                            {loc.name}
+                          </span>
+                          {loc.province && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                              {loc.province}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                          <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                            {loc.shopsCount} Shops
+                          </span>
+                          <span className="px-2.5 py-1 rounded-lg bg-cyan-50 dark:bg-cyan-950/50 text-cyan-700 dark:text-cyan-300 border border-cyan-100 dark:border-cyan-900">
+                            {loc.scans} Card Scans
+                          </span>
+                          <span className="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-100 dark:border-blue-900">
+                            {loc.uniqueCards} Cards
+                          </span>
+                          <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-100 dark:border-emerald-900">
+                            {loc.revenue.toLocaleString()} RWF
+                          </span>
+                        </div>
+                      </div>
+
+                      {loc.shops.length === 0 ? (
+                        <div className="px-4 py-3 text-xs font-semibold text-slate-400">
+                          No shops in this location.
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-xs border-collapse">
+                            <thead>
+                              <tr className="bg-slate-100/80 dark:bg-slate-800/70 text-slate-500 dark:text-slate-400 uppercase tracking-wider text-[10px]">
+                                <th className="px-4 py-2 text-left">Shop</th>
+                                <th className="px-4 py-2 text-left">Discount</th>
+                                <th className="px-4 py-2 text-right">Card Scans</th>
+                                <th className="px-4 py-2 text-right">Cards Used</th>
+                                <th className="px-4 py-2 text-right">Discounts Saved</th>
+                                <th className="px-4 py-2 text-right">Net Revenue</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800 text-slate-700 dark:text-slate-200 font-semibold">
+                              {loc.shops.map((sh) => (
+                                <tr key={sh.id} className="hover:bg-white/70 dark:hover:bg-slate-900/60">
+                                  <td className="px-4 py-2.5 font-bold text-slate-800 dark:text-slate-100">
+                                    {sh.shop_name}
+                                  </td>
+                                  <td className="px-4 py-2.5">
+                                    <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                                      {sh.discount_percent}%
+                                    </span>
+                                  </td>
+                                  <td className="px-4 py-2.5 text-right font-bold text-cyan-700 dark:text-cyan-300">
+                                    {sh.scans}
+                                  </td>
+                                  <td className="px-4 py-2.5 text-right">{sh.uniqueCards}</td>
+                                  <td className="px-4 py-2.5 text-right">
+                                    {sh.discounts.toLocaleString()} RWF
+                                  </td>
+                                  <td className="px-4 py-2.5 text-right font-bold text-slate-800 dark:text-slate-100">
+                                    {sh.revenue.toLocaleString()} RWF
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  ));
+                })()}
+              </div>
             </div>
           </div>
         )}

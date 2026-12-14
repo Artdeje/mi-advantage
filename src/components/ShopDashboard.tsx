@@ -3,7 +3,7 @@ import { db, getCustomerCardBlockReason, getCardScanOutcome, buildShopUrl } from
 import { escapeHtml } from '../lib/escapeHtml';
 import { getSupabase } from '../lib/supabaseClient';
 import { readImageAsDataUrl } from '../lib/imageUtil';
-import { Shop, Sale, Customer, Product, Customization } from '../types';
+import { Shop, Sale, Customer, Product, Customization, LocationItem } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
 import type { Html5Qrcode } from 'html5-qrcode';
 import ShopCounterQr, { downloadShopQrSvg, printShopQrSvg } from './ShopCounterQr';
@@ -12,7 +12,7 @@ import {
   User, Users, DollarSign, Tag, TrendingUp, History, Upload, UserCheck,
   Search, Filter, ArrowUpDown, FileText, Printer, LayoutDashboard, Settings, BarChart3,
   Mail, Lock, Eye, EyeOff, ImageIcon, XCircle, Menu, QrCode,
-  Edit, LogOut, X, ChevronRight, Plus, Download,
+  Edit, LogOut, X, ChevronRight, Plus, Download, MapPin,
 } from './AdminIcons';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
 import ThemeToggle from './ThemeToggle';
@@ -67,9 +67,11 @@ export default function ShopDashboard({
   const [editingPassword, setEditingPassword] = useState(false);
   const [savingAccount, setSavingAccount] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
+  const [locations, setLocations] = useState<LocationItem[]>([]);
   const [accountShopName, setAccountShopName] = useState('');
   const [accountDiscount, setAccountDiscount] = useState<number | ''>('');
   const [accountEmail, setAccountEmail] = useState('');
+  const [accountLocation, setAccountLocation] = useState('');
   const [accountDescription, setAccountDescription] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -315,11 +317,13 @@ export default function ShopDashboard({
         db.getSales(),
         db.getProducts(shopUser.id),
         db.getCustomization(),
+        db.getLocations(false),
       ]),
       getSupabase().validateSession(),
     ]);
-    const [shopsR, salesR, productsR, custR] = reports;
+    const [shopsR, salesR, productsR, custR, locR] = reports;
     if (custR.status === 'fulfilled') setCustomization(custR.value); else setCustomization(null);
+    if (locR.status === 'fulfilled') setLocations(locR.value);
 
     if (shopsR.status === 'fulfilled') {
       const currentShop = shopsR.value.find(s => s.id === shopUser.id);
@@ -331,6 +335,7 @@ export default function ShopDashboard({
         setAccountShopName(currentShop.shop_name);
         setAccountDiscount(currentShop.discount_percent);
         setAccountEmail(currentShop.email);
+        setAccountLocation(currentShop.location || '');
         setAccountDescription(currentShop.description || '');
       }
     }
@@ -379,6 +384,7 @@ export default function ShopDashboard({
             prev.status === current.status &&
             prev.business_type === current.business_type &&
             prev.discount_scope === current.discount_scope &&
+            prev.location === current.location &&
             prev.description === current.description
           ) {
             return prev;
@@ -481,6 +487,7 @@ export default function ShopDashboard({
       setAccountShopName(shopDetails.shop_name);
       setAccountDiscount(shopDetails.discount_percent);
       setAccountEmail(shopDetails.email);
+      setAccountLocation(shopDetails.location || '');
       setAccountDescription(shopDetails.description || '');
     }
     setEditingShopDetails((v) => !v);
@@ -1065,6 +1072,7 @@ export default function ShopDashboard({
         shop_name: accountShopName,
         discount_percent: Number(accountDiscount),
         email: accountEmail,
+        location: accountLocation.trim(),
         description: accountDescription.trim(),
       });
       if (error) {
@@ -1935,7 +1943,13 @@ export default function ShopDashboard({
                         {shopDetails ? `${shopDetails.discount_percent}%` : accountDiscount !== '' ? `${accountDiscount}%` : '—'}
                       </dd>
                     </div>
-                    <div className="sm:col-span-2 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-100 dark:border-slate-800 p-3">
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-100 dark:border-slate-800 p-3">
+                      <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Location</dt>
+                      <dd className="mt-1 font-bold text-slate-800 dark:text-slate-100 truncate">
+                        {(shopDetails?.location ?? accountLocation).trim() || '—'}
+                      </dd>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-100 dark:border-slate-800 p-3">
                       <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Email Address</dt>
                       <dd className="mt-1 font-semibold text-slate-700 dark:text-slate-200 break-all">
                         {shopDetails?.email || accountEmail || shopUser.email}
@@ -1944,7 +1958,7 @@ export default function ShopDashboard({
                     <div className="sm:col-span-2 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-100 dark:border-slate-800 p-3">
                       <dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Business Description</dt>
                       <dd className="mt-1 font-medium text-slate-600 dark:text-slate-300">
-                        {(shopDetails?.description ?? accountDescription).trim() || 'Tap the edit icon to add a description.'}
+                        {(shopDetails?.description ?? accountDescription).trim() || '—'}
                       </dd>
                     </div>
                   </dl>
@@ -1971,6 +1985,29 @@ export default function ShopDashboard({
                         onChange={(e) => setAccountDiscount(e.target.value === '' ? '' : Number(e.target.value))}
                         className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
                       />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Location</label>
+                      <div className="relative">
+                        <MapPin className="w-4 h-4 text-slate-400 absolute left-3.5 top-3 pointer-events-none" />
+                        <select
+                          id="shop-account-location"
+                          value={accountLocation}
+                          onChange={(e) => setAccountLocation(e.target.value)}
+                          className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
+                        >
+                          <option value="">{locations.length > 0 ? 'Select City / Location' : 'No locations added yet'}</option>
+                          {accountLocation &&
+                            !locations.some((l) => l.name.toLowerCase() === accountLocation.trim().toLowerCase()) && (
+                              <option value={accountLocation}>{accountLocation}</option>
+                            )}
+                          {locations.map((loc) => (
+                            <option key={loc.id} value={loc.name}>
+                              {loc.name}{loc.province ? ` — ${loc.province}` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">Email Address</label>

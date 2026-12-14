@@ -8,6 +8,7 @@ import {
   AuthUser,
   Admin,
   VerificationCode,
+  LocationItem,
 } from "../types";
 import { getSupabase } from "./supabaseClient";
 import {
@@ -549,8 +550,8 @@ export class SupabaseDatabaseService {
   async getShopsLite(): Promise<Shop[]> {
     const v7 = await areShopV7ColumnsReady();
     const cols = v7
-      ? "id,shop_name,discount_percent,email,status,qr_code,business_type,discount_scope,created_at"
-      : "id,shop_name,discount_percent,email,status,qr_code,created_at";
+      ? "id,shop_name,discount_percent,email,status,qr_code,business_type,discount_scope,location,created_at"
+      : "id,shop_name,discount_percent,email,status,qr_code,location,created_at";
     return fetchAllPaged<Shop>("shops", "created_at", true, (q) => q.select(cols));
   }
 
@@ -773,6 +774,7 @@ export class SupabaseDatabaseService {
     description?: string,
     businessType?: string,
     discountScope?: string,
+    location?: string,
   ): Promise<{ shop: Shop | null; error: string | null }> {
     const currentShops = await this.getShops();
     if (
@@ -789,6 +791,7 @@ export class SupabaseDatabaseService {
       password: pass,
       qr_code: await this.generateUniqueShopQRCode(),
       description: description?.trim() || undefined,
+      location: location?.trim() || "",
       status: "approved",
       email_verified: true,
       created_at: new Date().toISOString(),
@@ -824,6 +827,7 @@ export class SupabaseDatabaseService {
     businessType?: string,
     discountScope?: string,
     description?: string,
+    location?: string,
   ): Promise<{ success: boolean; emailSent: boolean; error: string | null }> {
     try {
       const res = await getSupabase().registerShop({
@@ -834,6 +838,7 @@ export class SupabaseDatabaseService {
         rdb_certificate: rdbCertificate || undefined,
         business_type: normalizeBusinessType(businessType),
         discount_scope: normalizeDiscountScope(discountScope),
+        location: location?.trim() || "",
         description: description?.trim() || undefined,
       });
       if (!res.ok) return { success: false, emailSent: false, error: res.error };
@@ -995,6 +1000,32 @@ export class SupabaseDatabaseService {
     } catch (e: any) {
       return { success: false, error: e?.message || "Delete failed" };
     }
+  }
+
+  // --- Geolocation (Rwandan cities added one by one by admin) ---
+  async getLocations(includeAll = false): Promise<LocationItem[]> {
+    return getSupabase().getLocations(includeAll);
+  }
+
+  async createLocation(payload: {
+    name: string;
+    province?: string;
+    is_active?: boolean;
+  }): Promise<{ location: LocationItem | null; error: string | null }> {
+    return getSupabase().createLocation(payload);
+  }
+
+  async updateLocation(
+    id: string,
+    payload: { name?: string; province?: string; is_active?: boolean },
+  ): Promise<{ location: LocationItem | null; error: string | null }> {
+    return getSupabase().updateLocation(id, payload);
+  }
+
+  async deleteLocation(
+    id: string,
+  ): Promise<{ success: boolean; error: string | null }> {
+    return getSupabase().deleteLocation(id);
   }
 
   // Reconcile a card's status against its expiration date automatically, in

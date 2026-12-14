@@ -17,6 +17,7 @@ import {
 } from "./db";
 import { registerReferralRoutes, safeSettle, assertRefereeChangeAllowed } from "./referrals";
 import { registerDepositRoutes } from "./deposits";
+import { ensureLocationsSchema, registerLocationRoutes } from "./locations";
 import {
   clearSavedSmtpPassword,
   ensureEmailSchema,
@@ -297,9 +298,10 @@ function authMiddleware(req: express.Request, res: express.Response, next: expre
   // Public schema column check (restricted inside handler to non-sensitive tables)
   if (req.method === "GET" && req.path.startsWith("/api/db/check-column/")) { next(); return; }
 
-  // Public branding, approved partners directory, and sanitized shop list
+  // Public branding, approved partners directory, sanitized shop list, and active locations
   if (req.method === "GET" && req.path === "/api/db/customization") { next(); return; }
   if (req.method === "GET" && req.path === "/api/db/partners") { next(); return; }
+  if (req.method === "GET" && req.path === "/api/db/locations") { next(); return; }
   if (req.method === "GET" && req.path === "/api/db/shops" && !req.query.single) { next(); return; }
 
   // Public customer card lookup: EXACT qr_code match only (no wildcard ilike dumps);
@@ -325,6 +327,7 @@ function authMiddleware(req: express.Request, res: express.Response, next: expre
 app.use(authMiddleware);
 registerReferralRoutes(app);
 registerDepositRoutes(app);
+registerLocationRoutes(app);
 
 // ==========================================
 // SUPER-ADMIN SMTP / EMAIL SETTINGS
@@ -777,9 +780,10 @@ app.post("/api/db/auth/register-shop", async (req, res) => {
 
   try {
     await ensureEmailSchema();
+    await ensureLocationsSchema();
     const {
       shop_name, email, password, contract, rdb_certificate,
-      business_type, discount_scope, description,
+      business_type, discount_scope, description, location,
     } = req.body || {};
 
     const cleanName = String(shop_name || "").trim();
@@ -806,6 +810,7 @@ app.post("/api/db/auth/register-shop", async (req, res) => {
     const allowedScope = new Set(["all", "drinks", "food", "rooms", "services"]);
     const biz = allowedBiz.has(String(business_type || "").toLowerCase()) ? String(business_type).toLowerCase() : "retail";
     const scope = allowedScope.has(String(discount_scope || "").toLowerCase()) ? String(discount_scope).toLowerCase() : "all";
+    const cleanLocation = String(location || "").trim().slice(0, 120);
 
     const hashedPassword = await hashPassword(password);
     const pendingPayload = JSON.stringify({
@@ -814,6 +819,7 @@ app.post("/api/db/auth/register-shop", async (req, res) => {
       password_hash: hashedPassword,
       business_type: biz,
       discount_scope: scope,
+      location: cleanLocation,
       description: String(description || "").trim().slice(0, 1000),
       contract: typeof contract === "string" && contract.trim() ? contract : null,
       rdb_certificate: typeof rdb_certificate === "string" && rdb_certificate.trim() ? rdb_certificate : null,
@@ -1024,6 +1030,7 @@ app.post("/api/db/auth/verify-email", async (req, res) => {
       }
       if (!qrCode) qrCode = `SHOP-${Date.now().toString().slice(-6)}`;
 
+      await ensureLocationsSchema();
       const shopId = uid("shop");
       const { error: insertErr } = await getDb().from("shops").insert({
         id: shopId,
@@ -1035,6 +1042,7 @@ app.post("/api/db/auth/verify-email", async (req, res) => {
         description: String(pending.description || ""),
         business_type: String(pending.business_type || "retail"),
         discount_scope: String(pending.discount_scope || "all"),
+        location: String(pending.location || "").trim(),
         status: "pending",
         contract: pending.contract || null,
         rdb_certificate: pending.rdb_certificate || null,
@@ -1428,12 +1436,13 @@ app.post("/api/db/:table/upsert", async (req, res) => {
 
 // Public partner directory: approved shops only, with a strict whitelist of display fields.
 const PUBLIC_PARTNER_FIELDS = [
-  "id", "shop_name", "discount_percent", "business_type", "discount_scope",
+  "id", "shop_name", "discount_percent", "business_type", "discount_scope", "location",
   "description", "profile_picture", "qr_code", "status", "created_at",
 ] as const;
 
 app.get("/api/db/partners", async (req, res) => {
   try {
+    await ensureLocationsSchema();
     const lite = req.query.lite === "1" || req.query.lite === "true";
     const cols = lite
       ? PUBLIC_PARTNER_FIELDS.filter((k) => k !== "profile_picture")
@@ -1461,6 +1470,7 @@ app.get("/api/db/:table", async (req, res) => {
     res.status(403).json({ error: "Insufficient permissions." }); return;
   }
   try {
+    if (table === "shops") await ensureLocationsSchema();
     const rawSelect = String(req.query.select || "*").trim();
     const selectList = rawSelect === "*"
       ? []
@@ -1602,6 +1612,7 @@ app.post("/api/db/:table", async (req, res) => {
   }
 
   try {
+    if (table === "shops") await ensureLocationsSchema();
     if (rows.length === 0) { res.json({ inserted: 0 }); return; }
     if (rows.length > 500) { res.status(400).json({ error: "Too many rows (max 500)." }); return; }
     const keys = Object.keys(rows[0]);
@@ -1650,6 +1661,7 @@ app.put("/api/db/:table/:id", async (req, res) => {
     } catch (err: any) { safeInternalError(res, err, "PUT product owner"); return; }
   }
   try {
+    if (table === "shops") await ensureLocationsSchema();
     const data = { ...(req.body || {}) };
     const keys = Object.keys(data);
     if (keys.length === 0) { res.status(400).json({ error: "No fields to update" }); return; }
@@ -1920,6 +1932,9 @@ const server = app.listen(PORT, "0.0.0.0", async () => {
     const { error } = await getDb().from("customization").select("id", { head: true });
     if (error) throw error;
     console.log("MySQL: connection OK.");
+    await ensureLocationsSchema().catch((err: any) => {
+      console.error("Locations schema init:", err?.message || err);
+    });
     const { data: admins } = await getDb().from("admins").select("id").limit(1);
     if (!admins || admins.length === 0) {
       console.warn("MySQL: no admin accounts exist. Insert one (bcrypt-hashed password) or run npm run db:migrate-supabase.");

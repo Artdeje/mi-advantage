@@ -6,7 +6,7 @@ import {
   DISCOUNT_SCOPES,
   DISCOUNT_SCOPE_LABELS,
 } from "../lib/supabase";
-import { Customization } from "../types";
+import { Customization, LocationItem } from "../types";
 import { readImageAsDataUrl } from "../lib/imageUtil";
 import {
   Lock as LockIcon,
@@ -17,6 +17,7 @@ import {
   Upload as UploadIcon,
   FileText as FileTextIcon,
   CheckCircle2 as CheckIcon,
+  MapPin as MapPinIcon,
 } from "../components/AdminIcons";
 import ThemeToggle from "../components/ThemeToggle";
 import CircularLoader from "../components/CircularLoader";
@@ -28,12 +29,14 @@ import CircularLoader from "../components/CircularLoader";
  */
 export default function ShopRegistrationPage({ onRegistered }: { onRegistered: () => void }) {
   const [cust, setCust] = useState<Customization | null>(null);
+  const [locations, setLocations] = useState<LocationItem[]>([]);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [businessType, setBusinessType] = useState<string>("retail");
   const [discountScope, setDiscountScope] = useState<string>("all");
+  const [location, setLocation] = useState<string>("");
   const [description, setDescription] = useState("");
   const [contract, setContract] = useState("");
   const [rdb, setRdb] = useState("");
@@ -49,6 +52,7 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
 
   useEffect(() => {
     db.getCustomization().then(setCust).catch(() => setCust(null));
+    db.getLocations(false).then(setLocations).catch(() => setLocations([]));
   }, []);
 
   useEffect(() => {
@@ -74,6 +78,10 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
       setError("Business name, email and password are required.");
       return;
     }
+    if (locations.length > 0 && !location.trim()) {
+      setError("Please select a Location.");
+      return;
+    }
     if (password !== confirm) {
       setError("Passwords do not match.");
       return;
@@ -93,6 +101,7 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
         businessType,
         discountScope,
         description,
+        location,
       );
       if (res.success && res.emailSent) {
         setSuccess(`Verification OTP sent to ${email.trim()}. Enter the code from your inbox to complete registration.`);
@@ -194,6 +203,27 @@ export default function ShopRegistrationPage({ onRegistered }: { onRegistered: (
                 <select value={discountScope} onChange={(e) => setDiscountScope(e.target.value)} className={inputCls}>
                   {DISCOUNT_SCOPES.map((s) => (
                     <option key={s} value={s}>{DISCOUNT_SCOPE_LABELS[s]}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className={labelCls}>Location</label>
+              <div className="relative">
+                <MapPinIcon className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400 pointer-events-none" />
+                <select
+                  id="shop-signup-location"
+                  required={locations.length > 0}
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  className={`${inputCls} pl-11`}
+                >
+                  <option value="">{locations.length > 0 ? "Select City / Location" : "No locations added yet"}</option>
+                  {locations.map((loc) => (
+                    <option key={loc.id} value={loc.name}>
+                      {loc.name}{loc.province ? ` — ${loc.province}` : ""}
+                    </option>
                   ))}
                 </select>
               </div>
