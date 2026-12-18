@@ -412,6 +412,9 @@ export default function AdminDashboard({
     ref: string;
   } | null>(null);
   const adminDepositPollBusyRef = useRef(false);
+  const [adminDepositStartedAt, setAdminDepositStartedAt] = useState<number | null>(null);
+  const [adminDepositSecondsLeft, setAdminDepositSecondsLeft] = useState(120);
+  const [adminDepositTimedOut, setAdminDepositTimedOut] = useState(false);
 
   // Filtering & Sorting for Customer Cards
   const [custSearchTerm, setCustSearchTerm] = useState("");
@@ -1102,6 +1105,8 @@ export default function AdminDashboard({
         const paidAmt = Number(data.amount_rwf || cardDepositConfig.amount_rwf);
         const txnRef = data.provider_txn_id ? `Txn ${data.provider_txn_id}` : "";
         setAdminPendingDeposit(null);
+        setAdminDepositStartedAt(null);
+        setAdminDepositTimedOut(false);
         setAdminCreatedCard({
           customer: cust,
           payment_method: "pawapay",
@@ -1115,7 +1120,13 @@ export default function AdminDashboard({
         return;
       }
       if (data.status === "failed") {
-        setAdminPendingDeposit(null);
+        setAdminPendingDeposit((prev) =>
+          prev && prev.deposit_id === depositId
+            ? { ...prev, status: "failed", provider_status: "PAYMENT FAILED" }
+            : prev,
+        );
+        setAdminDepositStartedAt(null);
+        setAdminDepositTimedOut(false);
         setCustMsg(
           `Payment failed — card was NOT saved. ${data.failure_reason || "Please retry or switch to CASH."}`,
         );
@@ -1288,6 +1299,9 @@ export default function AdminDashboard({
         }
 
         if (data.status === "processing" && data.deposit_id) {
+          setAdminDepositStartedAt(Date.now());
+          setAdminDepositSecondsLeft(120);
+          setAdminDepositTimedOut(false);
           setAdminPendingDeposit({
             deposit_id: String(data.deposit_id),
             status: "processing",
@@ -1339,6 +1353,9 @@ export default function AdminDashboard({
     setCustProvider("");
     setAdminPendingDeposit(null);
     setAdminCreatedCard(null);
+    setAdminDepositStartedAt(null);
+    setAdminDepositSecondsLeft(120);
+    setAdminDepositTimedOut(false);
     setCustSubmitting(false);
     setCustCheckingStatus(false);
     setCustMsg("");
@@ -1363,6 +1380,9 @@ export default function AdminDashboard({
     setCustReferee(c.referee_number || "");
     setCustPin(c.activation_pin || "");
     setAdminPendingDeposit(null);
+    setAdminDepositStartedAt(null);
+    setAdminDepositSecondsLeft(120);
+    setAdminDepositTimedOut(false);
     setCardModalOpen(true);
     if (c.valid_until) {
       if (c.valid_until.includes("T")) {
@@ -2549,6 +2569,34 @@ export default function AdminDashboard({
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [cardModalOpen, adminPendingDeposit?.deposit_id, adminPendingDeposit?.status]);
+
+  useEffect(() => {
+    if (!cardModalOpen || !adminPendingDeposit || adminPendingDeposit.status !== "processing" || !adminDepositStartedAt) {
+      return;
+    }
+
+    const updateCountdown = () => {
+      const elapsedSeconds = Math.floor((Date.now() - adminDepositStartedAt) / 1000);
+      const secondsLeft = Math.max(0, 120 - elapsedSeconds);
+      setAdminDepositSecondsLeft(secondsLeft);
+
+      if (secondsLeft === 0) {
+        setAdminDepositTimedOut(true);
+        setAdminPendingDeposit((prev) =>
+          prev && prev.deposit_id === adminPendingDeposit.deposit_id
+            ? { ...prev, status: "failed", provider_status: "TRANSACTION FAILED" }
+            : prev,
+        );
+        setAdminDepositStartedAt(null);
+        setCustMsg("Payment timed out after 2 minutes. The card was NOT saved. Please retry or switch to CASH.");
+      }
+    };
+
+    updateCountdown();
+    const timer = window.setInterval(updateCountdown, 1000);
+    return () => window.clearInterval(timer);
+  }, [cardModalOpen, adminPendingDeposit?.deposit_id, adminPendingDeposit?.status, adminDepositStartedAt]);
+
   // List-level feedback (modals close on success, so confirmation lives here)
   const [shopListMsg, setShopListMsg] = useState("");
   const [cardListMsg, setCardListMsg] = useState("");
@@ -3890,44 +3938,73 @@ export default function AdminDashboard({
                     </button>
                   </div>
                 </div>
+              ) : (!isEditingCustomer && adminPendingDeposit?.status === "failed") || adminDepositTimedOut ? (
+                <div className="mt-4 space-y-4" id="admin-pawapay-failed">
+                  <div className="rounded-2xl border border-red-200 bg-white dark:bg-slate-900 dark:border-red-900 p-7 text-center shadow-sm">
+                    <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-red-50 text-red-600 dark:bg-red-950/50 dark:text-red-400">
+                      <XCircle className="h-10 w-10" />
+                    </div>
+                    <h4 className="mt-4 text-base font-bold text-slate-900 dark:text-slate-100">Payment Failed</h4>
+                    <p className="mx-auto mt-2 max-w-sm text-sm text-slate-600 dark:text-slate-300">
+                      {adminDepositTimedOut
+                        ? "The transaction did not complete within 2 minutes. The member card was not saved."
+                        : custMsg || "The payment was not completed. The member card was not saved."}
+                    </p>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminDepositTimedOut(false);
+                        setAdminDepositStartedAt(null);
+                        setAdminPendingDeposit(null);
+                        setCustMsg("");
+                      }}
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold uppercase tracking-wider cursor-pointer"
+                    >
+                      Try Again
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminDepositTimedOut(false);
+                        setAdminDepositStartedAt(null);
+                        setAdminPendingDeposit(null);
+                        setCustPaymentMethod("cash");
+                        setCustMsg("");
+                      }}
+                      className="py-2.5 px-4 rounded-xl border border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 text-xs font-bold uppercase tracking-wider cursor-pointer"
+                    >
+                      Switch to Cash
+                    </button>
+                  </div>
+                </div>
               ) : !isEditingCustomer && adminPendingDeposit?.status === "processing" ? (
                 <div className="mt-4 space-y-4" id="admin-pawapay-waiting">
-                  <div className="rounded-2xl border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/40 p-5 text-center space-y-3">
+                  <div className="rounded-2xl border border-emerald-200 bg-white dark:bg-slate-900 dark:border-emerald-900 p-6 text-center shadow-sm">
                     <div className="flex justify-center">
                       <CircularLoader
                         size="xl"
-                        tone="amber"
-                        center={<Smartphone className="w-6 h-6 text-amber-600 dark:text-amber-400" />}
+                        tone="emerald"
+                        label="Confirming payment"
+                        sublabel="Approve the PawaPay prompt on the payer's phone."
+                        center={<Smartphone className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />}
+                        className="text-emerald-600"
                       />
                     </div>
-                    <div className="flex items-center justify-center gap-2 flex-wrap">
+                    <div className="mt-4 flex items-center justify-center gap-2 flex-wrap">
                       <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                        Waiting for Mobile Money PIN
+                        {adminPendingDeposit.amount_rwf.toLocaleString()} RWF
                       </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                          adminPendingDeposit.env === "live"
-                            ? "bg-emerald-600 text-white"
-                            : "bg-amber-600 text-white"
-                        }`}
-                      >
-                        {adminPendingDeposit.env === "live" ? "LIVE" : "SANDBOX"}
+                      <span className="text-xs text-slate-500 dark:text-slate-400">to</span>
+                      <span className="text-sm font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                        +{adminPendingDeposit.phone}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-600 dark:text-slate-300">
-                      Prompt sent for{" "}
-                      <strong className="text-slate-900 dark:text-white">
-                        {adminPendingDeposit.amount_rwf.toLocaleString()} RWF
-                      </strong>{" "}
-                      to{" "}
-                      <strong className="font-mono text-slate-900 dark:text-white">
-                        +{adminPendingDeposit.phone}
-                      </strong>{" "}
-                      ({adminPendingDeposit.provider_name}).
-                    </p>
-                    <p className="text-[11px] text-amber-800 dark:text-amber-300 font-semibold">
-                      This card is NOT saved yet. It will be created &amp; activated automatically once PawaPay confirms payment.
-                    </p>
+                    <div className="mt-3 inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
+                      <span>{Math.floor(adminDepositSecondsLeft / 60)}:{String(adminDepositSecondsLeft % 60).padStart(2, "0")}</span>
+                      <span>remaining</span>
+                    </div>
                   </div>
 
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 text-xs space-y-1.5">
