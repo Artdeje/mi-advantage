@@ -54,6 +54,72 @@
   color-scheme: dark;
 }
 
+/* Keep real vertical/horizontal scrolling usable and visible on mouse, trackpad,
+   touch devices, and embedded browsers (including Vite/mobile WebViews). */
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mi-scrollbar,
+.mi-scrollbar * {
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mi-scrollbar::-webkit-scrollbar,
+.mi-scrollbar *::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.mi-scrollbar::-webkit-scrollbar-track,
+.mi-scrollbar *::-webkit-scrollbar-track {
+  background: rgba(148, 163, 184, 0.14);
+  border-radius: 999px;
+}
+
+.mi-scrollbar::-webkit-scrollbar-thumb,
+.mi-scrollbar *::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.72);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+
+.mi-scrollbar::-webkit-scrollbar-thumb:hover,
+.mi-scrollbar *::-webkit-scrollbar-thumb:hover {
+  background: rgba(71, 85, 105, 0.92);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.dark .mi-scrollbar::-webkit-scrollbar-track,
+.dark .mi-scrollbar *::-webkit-scrollbar-track {
+  background: rgba(51, 65, 85, 0.42);
+}
+
+.dark .mi-scrollbar::-webkit-scrollbar-thumb,
+.dark .mi-scrollbar *::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.72);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.mi-scrollbar {
+  touch-action: pan-x pan-y;
+  overflow-anchor: none;
+}
+
 /* Guest receipt printing: only the receipt is printed */
 @media print {
   body * {

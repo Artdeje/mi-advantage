@@ -3790,7 +3790,7 @@ export default function AdminDashboard({
             {/* Member card create/edit modal — Register New Card creates, row Edit updates */}
             {cardModalOpen && (
             <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 z-50 mi-fade-in">
-              <div className="bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto shadow-2xl p-5 sm:p-6 pb-safe relative mi-sheet-up">
+              <div className="bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-2xl max-w-lg lg:max-w-3xl w-full h-[92dvh] sm:h-auto sm:max-h-[92vh] overflow-y-auto overscroll-contain mi-scrollbar shadow-2xl p-5 sm:p-6 pb-safe relative mi-sheet-up">
                 <div className="sm:hidden w-10 h-1 bg-slate-200 dark:bg-slate-700 rounded-full mx-auto mb-3" />
                 <button
                   type="button"
@@ -4009,69 +4009,70 @@ export default function AdminDashboard({
                 onSubmit={handleAdminGenerateCustomer}
                 className="space-y-4 mt-4"
               >
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
-                    Customer Full Name
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Full name"
-                    value={custName}
-                    onChange={(e) => setCustName(e.target.value)}
-                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"
-                  />
-                </div>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                      Customer Full Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Full name"
+                      value={custName}
+                      onChange={(e) => setCustName(e.target.value)}
+                      className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"
+                    />
+                  </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
-                    Phone Number
-                  </label>
-                  <input
-                    type="tel"
-                    required
-                    placeholder="+250 7XX XXX XXX"
-                    value={custPhone}
-                    onChange={(e) => setCustPhone(e.target.value)}
-                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"
-                  />
-                </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                      Phone Number
+                    </label>
+                    <input
+                      type="tel"
+                      required
+                      placeholder="+250 7XX XXX XXX"
+                      value={custPhone}
+                      onChange={(e) => setCustPhone(e.target.value)}
+                      className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"
+                    />
+                  </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
-                    Email Address{" "}
-                    <span className="text-slate-400 normal-case">(Optional)</span>
-                  </label>
-                  <input
-                    type="email"
-                    placeholder="Email address"
-                    value={custEmail}
-                    onChange={(e) => setCustEmail(e.target.value)}
-                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"
-                  />
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    Cards without an email are still valid &mdash; the phone number
-                    identifies the member.
-                  </p>
-                </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                      Email Address{" "}
+                      <span className="text-slate-400 normal-case">(Optional)</span>
+                    </label>
+                    <input
+                      type="email"
+                      placeholder="Email address"
+                      value={custEmail}
+                      onChange={(e) => setCustEmail(e.target.value)}
+                      className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold"
+                    />
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      Cards without an email are still valid &mdash; the phone number identifies the member.
+                    </p>
+                  </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
-                    Card PIN{" "}
-                    <span className="text-slate-400 normal-case">(4 digits, optional)</span>
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={4}
-                    placeholder={isEditingCustomer ? "Leave blank to keep current PIN" : "Leave blank to auto-generate"}
-                    value={custPin}
-                    onChange={(e) => setCustPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
-                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold font-mono tracking-widest"
-                  />
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    The shop asks the member for this PIN before opening the discount form.
-                  </p>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1 uppercase tracking-wider">
+                      Card PIN{" "}
+                      <span className="text-slate-400 normal-case">(4 digits, optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      placeholder={isEditingCustomer ? "Leave blank to keep current PIN" : "Leave blank to auto-generate"}
+                      value={custPin}
+                      onChange={(e) => setCustPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                      className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-semibold font-mono tracking-widest"
+                    />
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      The shop asks the member for this PIN before opening the discount form.
+                    </p>
+                  </div>
                 </div>
 
                 {isEditingCustomer ? (
